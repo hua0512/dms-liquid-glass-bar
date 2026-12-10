@@ -6,7 +6,7 @@ import QtQuick
 // can't drift from that clock, and frames are decoded off the UI thread.
 // Only exists while live video glass plays, and for a short while after it pauses.
 Item {
-    id: layer
+    id: videoLayer
 
     // Folder of the clip's frames (0001.jpg, ...), their number and frame rate.
     property string folder: ""
@@ -38,13 +38,13 @@ Item {
     Timer {
         id: tick
         repeat: true
-        running: layer.playing
-        onTriggered: layer.showFrame()
+        running: videoLayer.playing
+        onTriggered: videoLayer.showFrame()
     }
 
     Image {
         anchors.fill: parent
-        source: layer.frame >= 0 && layer.folderUrl ? layer.folderUrl + String(layer.frame + 1).padStart(4, "0") + ".jpg" : ""
+        source: videoLayer.frame >= 0 && videoLayer.folderUrl ? videoLayer.folderUrl + String(videoLayer.frame + 1).padStart(4, "0") + ".jpg" : ""
         asynchronous: true
         cache: false
         // Keep showing the last frame until the next one is decoded.

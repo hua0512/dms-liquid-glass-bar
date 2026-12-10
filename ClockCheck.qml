@@ -83,8 +83,11 @@ Item {
         const r = sig.rect;
         // Only the fingerprints around where the clock says the video is (3s either side of the
         // two seconds of screenshots) are read back, so long videos cost no more than short ones.
+        // A wide check reads them all (the script prints every row when there are no more than
+        // `count`): its clock was only guessed, and the guess may be off by any amount. Capped at
+        // about eleven minutes of video, which bounds the text read back to about 15MB.
         const first = Math.floor((pos - 3000) * sig.fps / 1000);
-        const count = Math.ceil(8000 * sig.fps / 1000);
+        const count = t.wide ? 20000 : Math.ceil(8000 * sig.fps / 1000);
         const dir = (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dms-liquid-glass-bar-check-" + Qt.md5(String(clock.modelData)).slice(0, 12);
         shooter.command = ["bash", "-c", shooter.script, "bash", dir,
             Math.round(scr.x + r.x) + "," + Math.round(scr.y + r.y) + " " + Math.max(1, Math.round(r.width)) + "x" + Math.max(1, Math.round(r.height)),
@@ -103,6 +106,8 @@ Item {
             shooter.aborted = true;
             shooter.running = false;
         }
+        work.stop();
+        job = null;
         release();
         if (retryMs > 0 && checkWanted)
             checkDelay.start(retryMs);
@@ -162,16 +167,43 @@ Item {
                 aborted = false;
                 return;
             }
-            const results = code === 0 && check.checkSig ? check.measure(shooterOut.text, check.checkSig) : [];
-            check.finishCheck(results);
+            if (code === 0 && check.checkSig) {
+                check.job = check.newJob(shooterOut.text, check.checkSig);
+                work.start();
+            } else {
+                check.finishCheck([]);
+            }
         }
     }
 
-    // Zero mean, unit length.
+    // The matching in progress (see newJob), or null. It runs a few milliseconds at a time, so the
+    // shell stays smooth even while a wide check goes through a long video's fingerprints.
+    property var job: null
+
+    Timer {
+        id: work
+        interval: 10
+        repeat: true
+        onTriggered: {
+            const j = check.job;
+            if (!j) {
+                stop();
+                return;
+            }
+            if (!check.stepJob(j, 4))
+                return;
+            stop();
+            check.job = null;
+            check.finishCheck(check.jobDeltas(j));
+        }
+    }
+
+    // Zero mean, unit length. (An indexed loop: `for (const x of v)` is five times slower in Qt's
+    // engine.)
     function normalized(v) {
         let mean = 0;
-        for (const x of v)
-            mean += x;
+        for (let i = 0; i < v.length; i++)
+            mean += v[i];
         mean /= v.length;
         let len = 0;
         const out = new Float32Array(v.length);
@@ -191,7 +223,9 @@ Item {
     function shotResidual(shot, sg, mean) {
         const wide = sg.w >= sg.h;
         const lines = wide ? sg.h : sg.w, along = wide ? sg.w : sg.h;
-        const out = new Array(shot.length).fill(0);
+        // A typed array, like the fingerprints passed to normalized(): once it has seen both kinds,
+        // Qt's engine runs it about five times slower for good.
+        const out = new Float64Array(shot.length);
         for (let l = 0; l < lines; l++) {
             const idx = k => wide ? l * sg.w + k : k * sg.w + l;
             let mx = 0, my = 0;
@@ -211,63 +245,193 @@ Item {
         return normalized(out);
     }
 
-    // How far off the clock is (ms) for each screenshot that clearly matches a fingerprint.
-    function measure(text, sg) {
+    // Matching the shooter's output, in steps (stepJob): reading it a line at a time, then the
+    // fingerprints' mean a row at a time, then each fingerprint against every screenshot. A wide
+    // check is 30 rows of 192 values per second of video, about 14MB of text for ten minutes.
+    function newJob(text, sg) {
         const len = sg.w * sg.h;
-        const times = [], shots = [], rows = new Map();
-        let total = 0;
-        for (const line of text.split("\n")) {
-            const v = line.slice(1).trim().split(/\s+/).map(Number);
-            switch (line[0]) {
-            case "T":
-                // The copy is made just before grim gets it back, and is then about as old as the
-                // frame the glass would show: take the end of each run, a little earlier.
-                times.push(v[1] * 1000 - 5);
-                break;
-            case "N":
-                total = v[0];
-                break;
-            case "R":
-                if (v.length === len + 1)
-                    rows.set(v[0], v.slice(1));
-                break;
-            case "F":
-                if (v.length === len)
-                    shots.push(v);
-                break;
+        return {
+            "text": text,
+            "at": 0,
+            "sg": sg,
+            "len": len,
+            "stage": 0,
+            "times": [],
+            "shots": [],
+            "total": 0,
+            // The fingerprints in the order read: their index in the video, their values, and
+            // where in `ids` each index is (a plain array: Qt's Map gets slow with thousands of keys).
+            "ids": [],
+            "rows": [],
+            "slots": [],
+            "mean": new Float32Array(len),
+            "k": 0,
+            "v": new Float64Array(len),
+            "fr": new Array(len).fill(0),
+            // Each screenshot's moving part, its score against every row, and its best row.
+            "res": null,
+            "scores": null,
+            "best": null,
+            "bi": null
+        };
+    }
+
+    // "R index values..." into `f`; the index, or -1 unless it holds exactly `f.length` values.
+    // Read by hand: splitting with a regular expression takes about three times as long in Qt's
+    // engine.
+    function parseRow(line, f) {
+        const len = f.length, end = line.length;
+        let i = -1, n = -1, x = -1;
+        for (let k = 1; k <= end; k++) {
+            const ch = k < end ? line.charCodeAt(k) : 32;
+            if (ch >= 48 && ch <= 57) {
+                x = (x < 0 ? 0 : x * 10) + ch - 48;
+            } else if (x >= 0) {
+                if (n >= len)
+                    return -1;
+                if (n < 0)
+                    i = x;
+                else
+                    f[n] = x;
+                n++;
+                x = -1;
+            } else if (ch !== 32 && ch !== 9 && ch !== 13) {
+                return -1;
             }
         }
-        if (rows.size === 0 || total <= 0 || shots.length !== times.length)
-            return [];
-        // The fingerprints minus what they all share (the still parts of the picture).
-        const mean = new Float32Array(len);
-        for (const f of rows.values())
-            for (let i = 0; i < len; i++)
-                mean[i] += f[i] / rows.size;
-        const frames = new Map();
-        for (const [i, f] of rows)
-            frames.set(i, normalized(f.map((x, j) => x - mean[j])));
-        const d = total * 1000 / sg.fps;
-        const out = [];
-        for (let s = 0; s < shots.length; s++) {
-            const shot = shotResidual(shots[s], sg, mean);
-            const scores = new Map();
-            let best = -2, bi = -1;
-            for (const [i, fr] of frames) {
-                let dot = 0;
-                for (let j = 0; j < len; j++)
-                    dot += shot[j] * fr[j];
-                scores.set(i, dot);
-                if (dot > best) {
-                    best = dot;
-                    bi = i;
-                }
+        return n === len ? i : -1;
+    }
+
+    function readLine(j, line) {
+        if (line[0] === "R") {
+            const f = new Float32Array(j.len), i = parseRow(line, f);
+            if (i < 0)
+                return;
+            const k = j.slots[i];
+            if (k !== undefined) {
+                j.rows[k] = f;
+            } else {
+                j.slots[i] = j.ids.length;
+                j.ids.push(i);
+                j.rows.push(f);
             }
-            const clockPos = clock.clockPositionAt(times[s]);
+            return;
+        }
+        const v = line.slice(1).trim().split(/\s+/).map(Number);
+        switch (line[0]) {
+        case "T":
+            // The copy is made just before grim gets it back, and is then about as old as the
+            // frame the glass would show: take the end of each run, a little earlier.
+            j.times.push(v[1] * 1000 - 5);
+            break;
+        case "N":
+            j.total = v[0];
+            break;
+        case "F":
+            if (v.length === j.len)
+                j.shots.push(v);
+            break;
+        }
+    }
+
+    // The fingerprints minus what they all share (the still parts of the picture).
+    function addToMean(mean, f, n) {
+        const len = mean.length;
+        for (let i = 0; i < len; i++)
+            mean[i] += f[i] / n;
+    }
+
+    function dot(a, b) {
+        const len = a.length;
+        let d = 0;
+        for (let i = 0; i < len; i++)
+            d += a[i] * b[i];
+        return d;
+    }
+
+    // Scores fingerprint `k` (of `n`) against every screenshot.
+    function matchRow(j, k, n) {
+        const f = j.rows[k], mean = j.mean, len = mean.length, v = j.v;
+        for (let i = 0; i < len; i++)
+            v[i] = f[i] - mean[i];
+        // Multiplied as plain arrays, which Qt's engine reads about twice as fast as typed ones.
+        const f32 = normalized(v), fr = j.fr;
+        for (let i = 0; i < len; i++)
+            fr[i] = f32[i];
+        const res = j.res, best = j.best, bi = j.bi, scores = j.scores;
+        for (let s = 0; s < res.length; s++) {
+            const d = dot(res[s], fr);
+            scores[s * n + k] = d;
+            if (d > best[s]) {
+                best[s] = d;
+                bi[s] = k;
+            }
+        }
+    }
+
+    // Works on the job for about `ms` milliseconds; true once it is done.
+    function stepJob(j, ms) {
+        const end = Date.now() + ms;
+        do {
+            const n = j.ids.length;
+            if (j.stage === 0) {
+                if (j.at < j.text.length) {
+                    let e = j.text.indexOf("\n", j.at);
+                    if (e < 0)
+                        e = j.text.length;
+                    readLine(j, j.text.slice(j.at, e));
+                    j.at = e + 1;
+                    continue;
+                }
+                j.text = "";
+                if (n === 0 || j.total <= 0 || j.shots.length !== j.times.length) {
+                    j.stage = 3;
+                    return true;
+                }
+                j.stage = 1;
+            } else if (j.stage === 1) {
+                addToMean(j.mean, j.rows[j.k], n);
+                if (++j.k < n)
+                    continue;
+                j.res = j.shots.map(s => Array.from(shotResidual(s, j.sg, j.mean)));
+                j.scores = new Float64Array(j.res.length * n);
+                j.best = j.res.map(() => -2);
+                j.bi = j.res.map(() => -1);
+                j.k = 0;
+                j.stage = 2;
+            } else if (j.stage === 2) {
+                matchRow(j, j.k, n);
+                if (++j.k < n)
+                    continue;
+                j.rows = null;
+                j.stage = 3;
+                return true;
+            } else {
+                return true;
+            }
+        } while (Date.now() < end)
+        return false;
+    }
+
+    // How far off the clock is (ms) for each screenshot that clearly matches a fingerprint, once
+    // the job is done.
+    function jobDeltas(j) {
+        if (j.stage !== 3 || !j.res)
+            return [];
+        const sg = j.sg, total = j.total, n = j.ids.length;
+        const d = total * 1000 / sg.fps;
+        const score = (s, i) => {
+            const k = j.slots[i];
+            return k === undefined ? undefined : j.scores[s * n + k];
+        };
+        const out = [];
+        for (let s = 0; s < j.res.length; s++) {
+            const best = j.best[s], bi = j.bi[s] < 0 ? -1 : j.ids[j.bi[s]];
+            const clockPos = clock.clockPositionAt(j.times[s]);
             if (bi < 0 || best < 0.9 || clockPos === null)
                 continue;
             // Refined between its neighbours, when both were read.
-            const a = scores.get((bi - 1 + total) % total), c = scores.get((bi + 1) % total);
+            const a = score(s, (bi - 1 + total) % total), c = score(s, (bi + 1) % total);
             const den = a !== undefined && c !== undefined ? a - 2 * best + c : 0;
             const sub = den < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / den)) : 0;
             const shown = (bi + sg.phase + sub) * 1000 / sg.fps;
@@ -280,14 +444,15 @@ Item {
         const t = token;
         release();
         // At least three screenshots must agree on the offset, within about two video frames
-        // (some may match the wrong frame where the picture hardly moves).
+        // (some may match the wrong frame where the picture hardly moves). Four for a wide check,
+        // where a whole video gives a chance match many more frames to land on.
         let agree = [];
         for (const x of deltas) {
             const near = deltas.filter(y => Math.abs(y - x) <= 40);
             if (near.length > agree.length)
                 agree = near;
         }
-        if (t && agree.length >= 3)
+        if (t && agree.length >= (t.wide ? 4 : 3))
             clock.correctClock(agree.reduce((x, y) => x + y, 0) / agree.length, t);
         else if (checkWanted)
             checkDelay.start(15000); // no clear match: keep the clock, and try once more later

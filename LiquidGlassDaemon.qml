@@ -603,7 +603,8 @@ PluginComponent {
                         return;
                     const cw = width, ch = height;
                     const W = win.screenW, H = win.screenH;
-                    const probeKey = JSON.stringify([win.wallpaperUrl, grabbed ? String(grabImg.source) : "", wallImg.fillMode, W, H, win.pxRatio, cw, ch,
+                    const scroll = win.wallScroll;
+                    const probeKey = JSON.stringify([win.wallpaperUrl, grabbed ? String(grabImg.source) : "", wallImg.fillMode, scroll, W, H, win.pxRatio, cw, ch,
                         win.winX + g.body.x, win.winY + g.body.y, g.body.z, g.body.w]);
                     if (probeKey === lastProbeKey)
                         return;
@@ -616,17 +617,24 @@ PluginComponent {
                         ctx.drawImage(src, 0, 0, cw, ch);
                     }
                     // Where the output sits on the canvas, using the wallpaper's fill mode.
-                    let kx = W / cw, ky = H / ch;
+                    // (ox, oy) is the screen point over the middle of the canvas.
+                    let kx = W / cw, ky = H / ch, ox = W / 2, oy = H / 2;
                     if (grabbed) {
                         // already screen-shaped
+                    } else if (scroll) {
+                        // Scrolling mode places the whole image explicitly (wallScroll).
+                        kx = scroll.w / cw;
+                        ky = scroll.h / ch;
+                        ox = scroll.x + scroll.w / 2;
+                        oy = scroll.y + scroll.h / 2;
                     } else if (wallImg.fillMode === Image.PreserveAspectCrop)
                         kx = ky = Math.max(kx, ky);
                     else if (wallImg.fillMode === Image.PreserveAspectFit || wallImg.fillMode === Image.Pad)
                         kx = ky = Math.min(kx, ky);
                     // The text band: the middle 60% of the glass body.
                     const bx = win.winX + g.body.x, by = win.winY + g.body.y + g.body.w * 0.2;
-                    let x0 = Math.floor((bx - W / 2) / kx + cw / 2), y0 = Math.floor((by - H / 2) / ky + ch / 2);
-                    let x1 = Math.ceil((bx + g.body.z - W / 2) / kx + cw / 2), y1 = Math.ceil((by + g.body.w * 0.6 - H / 2) / ky + ch / 2);
+                    let x0 = Math.floor((bx - ox) / kx + cw / 2), y0 = Math.floor((by - oy) / ky + ch / 2);
+                    let x1 = Math.ceil((bx + g.body.z - ox) / kx + cw / 2), y1 = Math.ceil((by + g.body.w * 0.6 - oy) / ky + ch / 2);
                     x0 = Math.max(0, Math.min(cw - 1, x0));
                     y0 = Math.max(0, Math.min(ch - 1, y0));
                     x1 = Math.max(x0 + 1, Math.min(cw, x1));
@@ -642,8 +650,8 @@ PluginComponent {
                     if (luminances.length > 0) {
                         probeRetry.attempts = 0;
                         // Average colour of the whole glass body, for the content tint.
-                        const by0 = Math.max(0, Math.min(ch - 1, Math.floor((win.winY + g.body.y - H / 2) / ky + ch / 2)));
-                        const by1 = Math.max(by0 + 1, Math.min(ch, Math.ceil((win.winY + g.body.y + g.body.w - H / 2) / ky + ch / 2)));
+                        const by0 = Math.max(0, Math.min(ch - 1, Math.floor((win.winY + g.body.y - oy) / ky + ch / 2)));
+                        const by1 = Math.max(by0 + 1, Math.min(ch, Math.ceil((win.winY + g.body.y + g.body.w - oy) / ky + ch / 2)));
                         const all = ctx.getImageData(x0, by0, x1 - x0, by1 - by0).data;
                         let r = 0, gg = 0, bb = 0, n = 0;
                         for (let i = 0; i < all.length; i += 4) {
@@ -756,7 +764,9 @@ PluginComponent {
                     "wingB": capsule ? null : wingGeo(s.trailingWing, ci, body)
                 };
                 setShown(geo.valid && revealed);
-                if (shown) {
+                // Not while the bar slides away: it is still visible then, but its last position is
+                // off screen, which would leave the live video strip without its fingerprint.
+                if (geo.valid && revealed) {
                     const bb = geo.body, r = geo.radii, ls = lastShown;
                     // Only a real change, since the live video strip is worked out from it.
                     if (!ls || ls.x !== winX + bb.x || ls.y !== winY + bb.y || ls.w !== bb.z || ls.h !== bb.w || ls.thickness !== geo.thickness || ls.radii.x !== r.x || ls.radii.y !== r.y || ls.radii.z !== r.z || ls.radii.w !== r.w)
@@ -768,10 +778,10 @@ PluginComponent {
                             "radii": r,
                             "thickness": geo.thickness
                         };
-                    // Measure once the bar has come to rest (not while it slides in or out).
-                    if (needsProbe)
-                        probeSettle.restart();
                 }
+                // Measure once the bar has come to rest (not while it slides in or out).
+                if (shown && needsProbe)
+                    probeSettle.restart();
             }
 
             // ---- pointer glow ---------------------------------------------------------------
@@ -1051,6 +1061,46 @@ PluginComponent {
                 return "file://" + wallpaper.split('/').map(s => encodeURIComponent(s)).join('/');
             }
 
+            // DMS's "Scrolling" fill mode slides an overflowing wallpaper per workspace. DMS
+            // publishes where its slide settled (0 to 100 per axis, exactly 50, 50 when it isn't
+            // scrolling), so the copy jumps there once per settle: a glide would only start after
+            // DMS's own slide had ended, and would repaint the glass for its whole length. Null
+            // keeps today's centred crop: any other mode, 50, 50, a DMS without the hook, or a
+            // video, which DMS shows cropped and still over its scrolled still frame.
+            readonly property bool wallScrolling: SessionData.getMonitorWallpaperFillMode(screen?.name ?? "") === "Scrolling"
+            readonly property var wallScroll: {
+                if (!wallScrolling || videoWall)
+                    return null;
+                const pos = SessionData.monitorScrollPositions?.[screen?.name ?? ""];
+                const sx = pos?.scrollX, sy = pos?.scrollY;
+                if (typeof sx !== "number" || typeof sy !== "number" || !isFinite(sx) || !isFinite(sy) || (sx === 50 && sy === 50))
+                    return null;
+                // DMS's imageMetrics and parallaxUV, in the texture pixels it decodes at. wallImg
+                // decodes the same file at the same size and fill mode, so its implicit size is
+                // DMS's imageMetrics.nativeWidth and nativeHeight.
+                const nw = wallImg.implicitWidth, nh = wallImg.implicitHeight;
+                const tw = wallImg.sourceSize.width, th = wallImg.sourceSize.height;
+                if (nw <= 0 || nh <= 0 || tw <= 0 || th <= 0)
+                    return null;
+                const screenAspect = tw / th;
+                const cw = nw / nh < screenAspect ? tw : th * (nw / nh);
+                const ch = nw / nh < screenAspect ? tw / (nw / nh) : th;
+                const scale = Math.max(tw / cw, th / ch);
+                const uvX = tw / (cw * scale), uvY = th / (ch * scale);
+                const rangeX = cw / ch > screenAspect + 0.01 ? 1 - uvX : 0;
+                const rangeY = cw / ch < screenAspect - 0.01 ? 1 - uvY : 0;
+                if (rangeX === 0 && rangeY === 0)
+                    return null;
+                // DMS's shader samples the image at uv * uvScale + range * scroll / 100 over the output.
+                return {
+                    "x": -screenW * rangeX * sx / 100 / uvX,
+                    "y": -screenH * rangeY * sy / 100 / uvY,
+                    "w": screenW / uvX,
+                    "h": screenH / uvY
+                };
+            }
+            onWallScrollChanged: requestProbe()
+
             // ---- live video glass -----------------------------------------------------------
 
             // DMS's own video player lives in its wallpaper window, which a plugin can't reach. So
@@ -1087,7 +1137,8 @@ PluginComponent {
 
             // Clock: {src, base: ms played before `since`, since: when it last started running
             // (null while paused), start: when DMS first plays this video, screen: the output
-            // object it plays on, checks: clock checks used (see beginClockCheck), lastCheck}.
+            // object it plays on, checks: clock checks used (see beginClockCheck), lastCheck,
+            // verified: whether a check has ever confirmed it, wides: whole-video searches used}.
             function updateClock() {
                 const svc = root.pluginService;
                 if (!svc || !screen)
@@ -1107,8 +1158,11 @@ PluginComponent {
                     // (A new output object for the same name: DMS made a new player, which starts over.)
                     // A video that was already playing as the shell started began roughly half a
                     // second before plugins load (measured here: 300-550ms, varying per start; the
-                    // clock check in ClockCheck.qml then measures it). One we saw DMS switch to
-                    // plays after its ~1s crossfade from the still frame, if any.
+                    // clock check in ClockCheck.qml then measures it). That guess is only right at
+                    // shell start: when the plugin is first enabled later, the video may be anywhere,
+                    // so when the first check finds nothing near the guess, the second searches the
+                    // whole video. One we saw DMS switch to plays after its ~1s crossfade from the
+                    // still frame, if any.
                     const delay = !seen ? -450 : SessionData.wallpaperTransition === "none" || _immediateChange ? 0 : 1000;
                     c = {
                         "src": sourcePath,
@@ -1117,7 +1171,9 @@ PluginComponent {
                         "since": dmsVideoPlays ? now + delay : null,
                         "screen": screen,
                         "checks": 0,
-                        "lastCheck": 0
+                        "lastCheck": 0,
+                        "verified": false,
+                        "wides": 0
                     };
                 } else if (dmsVideoPlays && old.since === null) {
                     // The crossfade runs even while DMS is paused, so it may be over already.
@@ -1131,7 +1187,9 @@ PluginComponent {
                         "since": Math.max(now, old.start),
                         "screen": screen,
                         "checks": recheck ? Math.min(old.checks ?? 0, 1) : (old.checks ?? 0),
-                        "lastCheck": old.lastCheck ?? 0
+                        "lastCheck": old.lastCheck ?? 0,
+                        "verified": old.verified ?? false,
+                        "wides": old.wides ?? 0
                     };
                 } else if (!dmsVideoPlays && old.since !== null) {
                     c = {
@@ -1141,7 +1199,9 @@ PluginComponent {
                         "since": null,
                         "screen": screen,
                         "checks": old.checks ?? 0,
-                        "lastCheck": old.lastCheck ?? 0
+                        "lastCheck": old.lastCheck ?? 0,
+                        "verified": old.verified ?? false,
+                        "wides": old.wides ?? 0
                     };
                 } else {
                     return;
@@ -1172,8 +1232,11 @@ PluginComponent {
             // glass keeps the still frame.
             readonly property bool liveWanted: root.liveVideo && videoWall
             onLiveWantedChanged: Qt.callLater(refreshStrip)
-            // {path, mtime, w, h, ms, fps} of the current video, from ffprobe.
+            // {path, mtime, w, h, ms, fps, rate, colorSpace} of the current video, from ffprobe; `rate`
+            // is `fps` as ffprobe wrote it (like 24000/1001), to hand back to ffmpeg exactly.
             property var videoInfo: null
+            // Longer videos keep the still frame: their clip would be far too big.
+            readonly property int liveMaxMs: 10 * 60 * 1000
             // The clip being played, its source video and where it goes on the output.
             property string stripFile: ""
             property real stripFps: 24
@@ -1201,33 +1264,52 @@ PluginComponent {
             Process {
                 id: videoProbe
                 property string path: ""
-                command: ["sh", "-c", 'command -v ffprobe >/dev/null || exit 127; stat -c %Y -- "$1" && ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,avg_frame_rate:format=duration -of csv=p=0 -- "$1"', "sh", path]
+                // The first line is the file's mtime, then key=value lines from ffprobe.
+                command: ["sh", "-c", 'command -v ffprobe >/dev/null || exit 127; stat -c %Y -- "$1" && ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,avg_frame_rate,color_space:format=duration -of default=noprint_wrappers=1 -- "$1"', "sh", path]
                 stdout: StdioCollector {
                     id: videoProbeOut
                 }
                 onExited: code => {
                     const lines = videoProbeOut.text.trim().split("\n");
-                    const st = (lines[1] ?? "").split(",");
-                    // The average frame rate: r_frame_rate can be a timebase like 1000/1.
+                    // The first value of each key: ffprobe picks the order, and may add more lines.
+                    const kv = {};
+                    for (const line of lines.slice(1)) {
+                        const i = line.indexOf("=");
+                        const k = line.slice(0, i).trim();
+                        if (i > 0 && !(k in kv))
+                            kv[k] = line.slice(i + 1).trim();
+                    }
+                    // Only a plain fraction goes back to ffmpeg as the clip's frame rate.
                     const rate = s => {
-                        const r = (s ?? "").split("/");
-                        const v = Number(r[0]) / Number(r[1] || 1);
-                        return v > 0 && v <= 240 ? v : 0;
+                        const m = /^([1-9][0-9]{0,9})\/([1-9][0-9]{0,9})$/.exec(s ?? "");
+                        const v = m ? Number(m[1]) / Number(m[2]) : 0;
+                        return v > 0 && v <= 240 ? {
+                            "fps": v,
+                            "rate": m[0]
+                        } : null;
                     };
+                    // The average frame rate: r_frame_rate can be a timebase like 1000/1.
+                    const r = rate(kv.avg_frame_rate) ?? rate(kv.r_frame_rate);
+                    const ms = Math.round(Number(kv.duration) * 1000);
                     const info = {
                         "path": path,
                         "mtime": lines[0],
-                        "w": Number(st[0]),
-                        "h": Number(st[1]),
-                        "fps": rate(st[3]) || rate(st[2]),
-                        "ms": Math.round(Number(lines[2]) * 1000)
+                        "w": Number(kv.width),
+                        "h": Number(kv.height),
+                        "fps": r ? r.fps : 0,
+                        "rate": r ? r.rate : "",
+                        "ms": ms > 0 ? ms : 0,
+                        "colorSpace": kv.color_space ?? ""
                     };
-                    if (path !== win.sourcePath)
+                    if (path !== win.sourcePath) {
                         Qt.callLater(win.refreshStrip); // the wallpaper changed while probing
-                    else if (code !== 0 || !(info.w > 0 && info.h > 0))
+                    } else if (code !== 0 || !(info.w > 0 && info.h > 0)) {
                         console.info("liquidGlassBar: can't read the video wallpaper (is ffmpeg installed?); the glass keeps the still frame");
-                    else
+                    } else {
+                        if (info.ms > win.liveMaxMs)
+                            console.info("liquidGlassBar: the video wallpaper is longer than 10 minutes, too long for the live video glass; the glass keeps the still frame");
                         win.videoInfo = info;
+                    }
                 }
             }
 
@@ -1236,7 +1318,8 @@ PluginComponent {
             // geometry changes don't need a new clip.
             readonly property var stripSpec: {
                 const v = videoInfo;
-                if (!liveWanted || !v || v.path !== sourcePath || screenW <= 0 || screenH <= 0)
+                // Nothing to cut before the bar has been seen at rest: the fingerprint needs it.
+                if (!liveWanted || !v || v.path !== sourcePath || v.ms > liveMaxMs || !lastShown || screenW <= 0 || screenH <= 0)
                     return null;
                 const a = blurArea;
                 const mode = SessionData.getMonitorWallpaperFillMode(screen?.name ?? "");
@@ -1254,9 +1337,18 @@ PluginComponent {
                     return null;
                 const scale = Math.min(1, kx * pxRatio, ky * pxRatio);
                 const ow = Math.max(16, Math.round(cw * scale / 2) * 2), oh = Math.max(16, Math.round(chh * scale / 2) * 2);
-                const fps = v.fps > 0 ? Math.min(root.liveFps, v.fps) : root.liveFps;
+                // Always an fps filter: without one, ffmpeg writes frames at the stream's nominal rate,
+                // repeating frames of a variable-rate video. At the video's own rate it gets the
+                // exact fraction from ffprobe, so it and the player agree. It comes before the
+                // scale, so frames that are dropped are never scaled.
+                const ownFps = v.fps > 0 && v.fps <= root.liveFps;
+                const fps = ownFps ? v.fps : root.liveFps;
                 const crop = "crop=" + cw + ":" + chh + ":" + x0 + ":" + y0;
-                const clip = "scale=" + ow + ":" + oh + (v.fps > fps || !(v.fps > 0) ? ",fps=" + fps : "");
+                // JPEG decoders assume BT.601 colours, while HD video is usually BT.709. Untagged
+                // video gets the matrix Qt's player would assume for it.
+                const tagged = v.colorSpace !== "" && v.colorSpace !== "unknown";
+                const matrix = (tagged ? "" : ":in_color_matrix=" + (v.h > 576 ? "bt709" : "bt601")) + ":out_color_matrix=bt601";
+                const clip = "fps=" + (ownFps ? v.rate : fps) + ",scale=" + ow + ":" + oh + matrix;
                 // A tiny greyscale fingerprint of every video frame (at most 30 a second) in the gap
                 // between the bar and the screen edge, to find which frame DMS shows. Along the bar
                 // the gap is snapped to 16 video pixels too, so the clip key stays put.
@@ -1275,9 +1367,10 @@ PluginComponent {
                     }
                     if ((along ? bx1 - bx0 : by1 - by0) >= 96 && (along ? by1 - by0 : bx1 - bx0) >= 2) {
                         const sw = along ? 96 : 2, sh = along ? 2 : 96;
-                        const sigFps = Math.min(v.fps, 30);
+                        const sigOwn = v.fps <= 30;
+                        const sigFps = sigOwn ? v.fps : 30;
                         sig = {
-                            "filter": (v.fps > sigFps ? "fps=" + sigFps + "," : "") + "format=gray,crop=" + (bx1 - bx0) + ":" + (by1 - by0) + ":" + bx0 + ":" + by0 + ",scale=" + sw + ":" + sh + ":flags=area",
+                            "filter": "fps=" + (sigOwn ? v.rate : 30) + ",format=gray,crop=" + (bx1 - bx0) + ":" + (by1 - by0) + ":" + bx0 + ":" + by0 + ",scale=" + sw + ":" + sh + ":flags=area",
                             "w": sw,
                             "h": sh,
                             "fps": sigFps,
@@ -1289,7 +1382,7 @@ PluginComponent {
                 }
                 const filter = sig ? "[0:v]" + crop + ",split[a][b];[a]" + clip + "[clip];[b]" + sig.filter + "[sig]" : "[0:v]" + crop + "," + clip + "[clip]";
                 return {
-                    "key": Qt.md5(JSON.stringify([v.path, v.mtime, filter, 5])),
+                    "key": Qt.md5(JSON.stringify([v.path, v.mtime, filter, 6])),
                     "filter": filter,
                     "fps": fps,
                     "rect": Qt.rect(ox + x0 * kx, oy + y0 * ky, cw * kx, chh * ky),
@@ -1328,13 +1421,18 @@ PluginComponent {
                 // Clips the glass windows are using, never pruned.
                 property var keep: []
                 readonly property string out: spec ? win.cacheDir + "/" + spec.key : ""
+                // Backstops for a clip that grows too big (unknown duration, a very large strip):
+                // the cut stops past this size (KiB, exit 3) or when the disk gets this full (KiB
+                // left, exit 4).
+                readonly property int maxClipKb: 1024 * 1024
+                readonly property int minFreeKb: 512 * 1024
                 // One JPEG per frame, so any frame can be shown directly and decodes in well under
                 // a millisecond. Reuses a clip already cut, keeps the cache under about 200 MB
                 // (least recently used clips go first, never one in use), and prints the number
                 // of frames. ffmpeg stops with this script, even if it is killed outright.
                 readonly property string script: [
-                    'out=$1 src=$2 fc=$3 n=$4 dir=${1%/*}',
-                    'shift 4',
+                    'out=$1 src=$2 fc=$3 n=$4 maxk=$5 minfree=$6 dir=${1%/*}',
+                    'shift 6',
                     'mkdir -p "$dir" || exit 1',
                     'find "$dir" -maxdepth 1 -name "*.part" -mmin +10 -exec rm -rf {} + 2>/dev/null',
                     'if [ ! -d "$out" ]; then',
@@ -1350,8 +1448,20 @@ PluginComponent {
                     '    fi',
                     '    pid=$!',
                     '    trap \'kill $pid 2>/dev/null; wait $pid; exit 1\' TERM INT HUP',
-                    '    (while kill -0 $pid 2>/dev/null; do kill -0 $$ 2>/dev/null || { kill $pid; sleep 1; rm -rf "$tmp"; break; }; sleep 1; done) >/dev/null 2>&1 &',
-                    '    wait $pid || exit 1',
+                    // Once a second: stop ffmpeg and clean up if this script is gone, or stop it
+                    // (leaving the reason in $tmp/stop) if the clip or the disk is getting too full.
+                    '    (while kill -0 $pid 2>/dev/null; do',
+                    '        kill -0 $$ 2>/dev/null || { kill $pid; sleep 1; rm -rf "$tmp"; break; }',
+                    '        why=',
+                    '        [ "$(du -sk "$tmp" | cut -f1)" -gt "$maxk" ] && why=3',
+                    '        [ "$(df -Pk "$dir" | { read -r l; read -r a b c d l; echo "$d"; })" -lt "$minfree" ] && why=4',
+                    '        [ -n "$why" ] && { echo $why > "$tmp/stop"; kill $pid; break; }',
+                    '        sleep 1',
+                    '    done) >/dev/null 2>&1 &',
+                    '    wait $pid',
+                    '    st=$?',
+                    '    [ -f "$tmp/stop" ] && { read -r st < "$tmp/stop"; exit "${st:-1}"; }',
+                    '    [ "$st" -eq 0 ] || exit 1',
                     '    if [ -n "$n" ]; then',
                     '        od -An -v -tu1 -w"$n" "$tmp/sig.raw" > "$tmp/sig.txt" && rm -f "$tmp/sig.raw" || exit 1',
                     '    fi',
@@ -1370,7 +1480,7 @@ PluginComponent {
                     'done',
                     'ls "$out" | grep -c "\\.jpg$"'
                 ].join("\n")
-                command: ["sh", "-c", script, "sh", out, forPath, spec?.filter ?? "", spec?.sig ? String(spec.sig.w * spec.sig.h) : ""].concat(keep)
+                command: ["sh", "-c", script, "sh", out, forPath, spec?.filter ?? "", spec?.sig ? String(spec.sig.w * spec.sig.h) : "", String(maxClipKb), String(minFreeKb)].concat(keep)
                 stdout: StdioCollector {
                     id: stripCutterOut
                 }
@@ -1389,7 +1499,12 @@ PluginComponent {
                     } else if (forPath !== win.sourcePath) {
                         Qt.callLater(win.refreshStrip); // the wallpaper changed while cutting
                     } else {
-                        console.info("liquidGlassBar: couldn't prepare the live video glass (is ffmpeg installed?); the glass keeps the still frame");
+                        if (code === 3)
+                            console.info("liquidGlassBar: the live video glass would take more than", Math.round(maxClipKb / 1024), "MB of disk; the glass keeps the still frame");
+                        else if (code === 4)
+                            console.info("liquidGlassBar: the disk is nearly full, so the live video glass stopped preparing; the glass keeps the still frame");
+                        else
+                            console.info("liquidGlassBar: couldn't prepare the live video glass (is ffmpeg installed?); the glass keeps the still frame");
                         win.stripKey = spec.key; // don't retry this one until something changes
                     }
                     if (pending) {
@@ -1459,7 +1574,12 @@ PluginComponent {
 
             // Starts a check of this output's clock, if it has one to spare and no other bar on
             // this output is checking it. Counted before it runs, so it can never repeat endlessly.
-            // Returns what endClockCheck and correctClock need, or null.
+            // Returns what endClockCheck and correctClock need, or null. `wide`: search the whole
+            // video, not just around the clock. Only for the last attempt on a clock no check has
+            // confirmed yet (its guess may be off by any amount); the first attempt is the cheap one,
+            // and a confirmed clock is never searched wide, where a false match could only do harm.
+            // At most twice per clock: where the gap's picture never moves no search can match, and
+            // each later resume would otherwise go through the whole video again.
             function beginClockCheck() {
                 const c = currentClock();
                 const name = screen?.name ?? "";
@@ -1475,11 +1595,15 @@ PluginComponent {
                 };
                 c.checks = (c.checks ?? 0) + 1;
                 c.lastCheck = now;
+                const wide = !c.verified && c.checks >= 2 && (c.wides ?? 0) < 2;
+                if (wide)
+                    c.wides = (c.wides ?? 0) + 1;
                 setClock(c);
                 return {
                     "screen": name,
                     "src": c.src,
-                    "start": c.start
+                    "start": c.start,
+                    "wide": wide
                 };
             }
 
@@ -1497,13 +1621,15 @@ PluginComponent {
                 return (c.base + Math.max(0, t - c.since)) % d;
             }
 
-            // Moves the clock by `delta` ms, and marks it as checked, unless it's another clock by now.
+            // Moves the clock by `delta` ms, and marks it as checked and verified, unless it's another
+            // clock by now.
             function correctClock(delta, t) {
                 const c = currentClock();
                 if (!c || c.since === null || c.src !== t.src || c.start !== t.start || screen?.name !== t.screen)
                     return;
                 c.since -= delta;
                 c.checks = 2;
+                c.verified = true;
                 setClock(c);
             }
 
@@ -1521,7 +1647,15 @@ PluginComponent {
 
                 Image {
                     id: wallImg
-                    anchors.fill: parent
+                    // In Scrolling mode, the whole image placed like DMS does it (wallScroll). The
+                    // fill mode stays put so the decoded size doesn't change, and the image keeps its
+                    // own size and is stretched by a transform, because a crop into a box of almost
+                    // its shape trims a whole texel off one side.
+                    x: win.wallScroll ? win.wallScroll.x : 0
+                    y: win.wallScroll ? win.wallScroll.y : 0
+                    width: win.wallScroll ? implicitWidth : parent.width
+                    height: win.wallScroll ? implicitHeight : parent.height
+                    transform: win.wallScroll ? [wallStretch] : []
                     source: win.wallpaperUrl
                     asynchronous: true
                     retainWhileLoading: true
@@ -1531,6 +1665,12 @@ PluginComponent {
                     sourceSize: Qt.size(Math.min(Math.round(win.screenW * win.pxRatio), 8192), Math.min(Math.round(win.screenH * win.pxRatio), 8192))
                     fillMode: Theme.getFillMode(SessionData.getMonitorWallpaperFillMode(win.screen?.name ?? ""))
                     onFillModeChanged: win.requestProbe()
+
+                    Scale {
+                        id: wallStretch
+                        xScale: win.wallScroll ? win.wallScroll.w / wallImg.implicitWidth : 1
+                        yScale: win.wallScroll ? win.wallScroll.h / wallImg.implicitHeight : 1
+                    }
                 }
 
                 // The clip of the strip behind the bar, over the still frame.
@@ -1542,7 +1682,7 @@ PluginComponent {
                     height: win.stripRect.height
                     active: win.liveWanted && win.stripReady && (win.livePlaying || liveGrace.running)
                     // Qt caches components by URL for the life of the shell; bump ?v= after editing the file.
-                    source: Qt.resolvedUrl("LiveVideoLayer.qml") + "?v=15"
+                    source: Qt.resolvedUrl("LiveVideoLayer.qml") + "?v=16"
                     onLoaded: item.clock = win
 
                     Binding {
@@ -1576,7 +1716,7 @@ PluginComponent {
             Loader {
                 id: clockCheck
                 active: liveVideo.item !== null && win.stripSig !== null
-                source: Qt.resolvedUrl("ClockCheck.qml") + "?v=7"
+                source: Qt.resolvedUrl("ClockCheck.qml") + "?v=8"
                 onLoaded: item.clock = win
 
                 Binding {
