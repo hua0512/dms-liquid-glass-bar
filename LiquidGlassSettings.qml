@@ -264,7 +264,7 @@ PluginSettings {
         visible: liveVideo.value
         settingKey: "liveFps"
         label: "Live video frame rate"
-        description: "The most times a second the moving glass updates; slower videos keep their own rate. 60 keeps up with any video, lower saves battery. Videos longer than 2 minutes use 30 at most."
+        description: "The most times a second the moving glass updates; slower videos keep their own rate. 60 keeps up with most videos. Videos longer than 2 minutes, and any video on battery, use 30 at most."
         options: [
             {
                 "label": "15",

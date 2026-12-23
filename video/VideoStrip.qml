@@ -23,7 +23,8 @@ Item {
     // back to ffmpeg exactly. `ms` isn't rounded: the clock wraps at it, so a fraction lost here
     // would add up with every loop.
     property var info: null
-    // The clip to show: {file, key, path, frames, fps, rect, sig}, or null.
+    // The clip to show: {file, key, path, starts, total, stack, across, fps, rect, sig}, or null (see
+    // LiveVideoLayer.qml for how its pictures are laid out).
     property var clip: null
     readonly property bool ready: clip !== null && clip.path === path
     // What went wrong, if anything: noffmpeg, unreadable, toolong, toobig, diskfull or failed.
@@ -142,7 +143,7 @@ Item {
         };
     }
 
-    // The strip to cut: the frost/lens sampling area around the window, in video pixels, laid out
+    // The strip to cut: what the glass can show (win.liveArea), in video pixels, laid out
     // like DMS's video (crop, fit or stretch), snapped to 16 pixels so small geometry changes don't
     // need a new clip.
     readonly property var spec: {
@@ -150,7 +151,7 @@ Item {
         // Nothing to cut before the bar has been seen at rest: the fingerprint needs it.
         if (!win || !host || !v || v.path !== path || v.ms > maxMs || !win.lastShown || win.screenW <= 0 || win.screenH <= 0)
             return null;
-        const a = win.blurArea, screenW = win.screenW, screenH = win.screenH;
+        const a = win.liveArea, screenW = win.screenW, screenH = win.screenH;
         const mode = SessionData.getMonitorWallpaperFillMode(win.screen?.name ?? "");
         let kx = screenW / v.w, ky = screenH / v.h; // output px per video px
         if (mode === "Fit" || mode === "PreserveAspectFit")
@@ -179,13 +180,26 @@ Item {
         // the matrix Qt's player would assume for it.
         const tagged = v.colorSpace !== "" && v.colorSpace !== "unknown";
         const matrix = (tagged ? "" : ":in_color_matrix=" + (v.h > 576 ? "bt709" : "bt601")) + ":out_color_matrix=bt601";
-        const picture = "fps=" + (ownFps ? v.rate : fps) + ",scale=" + ow + ":" + oh + matrix;
+        // Only frames that look different from the last one kept: where a detail moved by a small
+        // fraction of a pixel, or a patch of 8x8 pixels changed by a couple of grey levels. Being
+        // compared with the frame on show, slow changes still come through, a small step at a time.
+        const changed = "format=yuv420p,mpdecimate=hi=256:lo=128:frac=0.05";
+        // Up to eight frames in each picture, as loading one picture for several frames costs less, but
+        // at most 1.5 million pixels (6 MB decoded). Stacked along the short side, to stay within the
+        // size a texture can have.
+        const stack = Math.max(1, Math.min(8, Math.floor(1.5e6 / (ow * oh))));
+        const across = oh > ow;
+        const picture = "fps=" + (ownFps ? v.rate : fps) + ",scale=" + ow + ":" + oh + matrix + "," + changed + ",split[c][t];[t]scale=16:16[times];[c]tile=" + (across ? stack + "x1" : "1x" + stack);
         const sig = fingerprint(v, kx, ky, ox, oy, x0, y0, cw, ch);
         const filter = sig ? "[0:v]" + crop + ",split[a][b];[a]" + picture + "[clip];[b]" + sig.filter + "[sig]" : "[0:v]" + crop + "," + picture + "[clip]";
         return {
-            "key": Qt.md5(JSON.stringify([v.path, v.mtime, filter, 7])),
+            "key": Qt.md5(JSON.stringify([v.path, v.mtime, filter, 8])),
             "filter": filter,
             "fps": fps,
+            "rate": ownFps ? v.rate : fps + "/1",
+            "total": Math.round(v.ms * fps / 1000),
+            "stack": stack,
+            "across": across,
             "rect": Qt.rect(ox + x0 * kx, oy + y0 * ky, cw * kx, ch * ky),
             "sig": sig
         };
@@ -285,11 +299,12 @@ Item {
             running = false;
         }
 
-        // One JPEG per frame, so any frame can be shown directly and decodes in well under a
-        // millisecond. Reuses a clip already cut. Prints the number of frames, then "new" if it was
-        // cut just now. ffmpeg stops with this script, even if it is killed outright.
+        // A few frames in each JPEG, so any frame can be shown almost directly, plus the number of the
+        // video frame each one starts at (starts.txt). Reuses a clip already cut. Prints those
+        // numbers, then "new" if it was cut just now. ffmpeg stops with this script, even if it is
+        // killed outright.
         readonly property string script: [
-            'out=$1 src=$2 fc=$3 n=$4 maxk=$5 minfree=$6 dir=${1%/*} made=',
+            'out=$1 src=$2 fc=$3 n=$4 maxk=$5 minfree=$6 rate=$7 dir=${1%/*} made=',
             'mkdir -p "$dir" || exit 1',
             'find "$dir" -maxdepth 1 -name "*.part" -mmin +10 -exec rm -rf {} + 2>/dev/null',
             'if [ ! -d "$out" ]; then',
@@ -298,7 +313,7 @@ Item {
             '    trap \'rm -rf "$tmp"\' EXIT',
             '    trap \'exit 1\' TERM INT HUP',
             '    mkdir "$tmp" || exit 1',
-            '    set -- -map "[clip]" -an -sn -dn -q:v 3 "$tmp/%04d.jpg"',
+            '    set -- -map "[clip]" -fps_mode passthrough -q:v 3 "$tmp/%04d.jpg" -map "[times]" -fps_mode passthrough -f framecrc "$tmp/times"',
             '    [ -n "$n" ] && set -- "$@" -map "[sig]" -f rawvideo "$tmp/sig.raw"',
             '    nice -n 10 ffmpeg -nostdin -v error -y -i "$src" -filter_complex "$fc" "$@" &',
             '    pid=$!',
@@ -320,30 +335,35 @@ Item {
             '    if [ -n "$n" ]; then',
             '        od -An -v -tu1 -w"$n" "$tmp/sig.raw" > "$tmp/sig.txt" && rm -f "$tmp/sig.raw" || exit 1',
             '    fi',
+            // Each line has a frame's time in units of the time base in the header ("#tb 0: 1/60").
+            '    awk -v r="$rate" \'BEGIN { split(r, q, "/") } /^#tb/ { split($3, b, "/"); next } /^#/ { next } { split($0, f, ","); printf "%d ", f[3] * b[1] / b[2] * q[1] / q[2] + 0.5 }\' "$tmp/times" > "$tmp/starts.txt" && [ -s "$tmp/starts.txt" ] && rm -f "$tmp/times" || exit 1',
             '    mv -T "$tmp" "$out" 2>/dev/null || rm -rf "$tmp"',
             '    made=new',
             'fi',
             '[ -d "$out" ] || exit 1',
             'touch -c "$out"',
-            'ls "$out" | grep -c "\\.jpg$"',
+            'cat "$out/starts.txt" && echo',
             'echo "$made"'
         ].join("\n")
-        command: ["sh", "-c", script, "sh", out, forPath, spec?.filter ?? "", spec?.sig ? String(spec.sig.w * spec.sig.h) : "", String(maxClipKb), String(minFreeKb)]
+        command: ["sh", "-c", script, "sh", out, forPath, spec?.filter ?? "", spec?.sig ? String(spec.sig.w * spec.sig.h) : "", String(maxClipKb), String(minFreeKb), spec?.rate ?? ""]
         stdout: StdioCollector {
             id: cutterOut
         }
         onExited: code => {
             const stopped = aborted || forPath !== strip.path;
             const lines = cutterOut.text.split("\n");
-            const count = parseInt(lines[0]);
+            const starts = lines[0].trim().split(/\s+/).map(Number);
             aborted = false;
             if (!stopped) {
-                if (code === 0 && count > 0) {
+                if (code === 0 && starts[0] === 0 && starts.every(n => n >= 0)) {
                     strip.clip = {
                         "file": out,
                         "key": spec.key,
                         "path": forPath,
-                        "frames": count,
+                        "starts": starts,
+                        "total": Math.max(spec.total, starts[starts.length - 1] + 1),
+                        "stack": spec.stack,
+                        "across": spec.across,
                         "fps": spec.fps,
                         "rect": spec.rect,
                         "sig": spec.sig

@@ -1439,7 +1439,7 @@ PluginComponent {
             Loader {
                 id: videoStrip
                 active: win.liveWanted
-                source: Qt.resolvedUrl("video/VideoStrip.qml") + "?v=2"
+                source: Qt.resolvedUrl("video/VideoStrip.qml") + "?v=3"
                 onLoaded: {
                     item.win = win;
                     item.host = root;
@@ -1615,6 +1615,8 @@ PluginComponent {
 
                     Image {
                         id: wallImg
+                        // Not drawn while the video covers all the glass can show of it.
+                        visible: !win.liveCovers
                         // In Scrolling mode, the whole image placed like DMS does it (wallScroll). The
                         // fill mode stays put so the decoded size doesn't change, and the image keeps its
                         // own size and is stretched by a transform, because a crop into a box of almost
@@ -1657,20 +1659,14 @@ PluginComponent {
                         height: area.height
                         active: win.clip !== null && (win.livePlaying || liveGrace.running || win.liveHeld)
                         // Qt caches components by URL for the life of the shell; bump ?v= after editing the file.
-                        source: Qt.resolvedUrl("LiveVideoLayer.qml") + "?v=18"
+                        source: Qt.resolvedUrl("LiveVideoLayer.qml") + "?v=19"
                         onLoaded: item.clock = win
 
                         Binding {
                             target: liveVideo.item
                             when: liveVideo.item !== null
-                            property: "folder"
-                            value: win.clip?.file ?? ""
-                        }
-                        Binding {
-                            target: liveVideo.item
-                            when: liveVideo.item !== null
-                            property: "frameCount"
-                            value: win.clip?.frames ?? 0
+                            property: "source"
+                            value: win.clip
                         }
                         Binding {
                             target: liveVideo.item
@@ -1681,8 +1677,8 @@ PluginComponent {
                         Binding {
                             target: liveVideo.item
                             when: liveVideo.item !== null
-                            property: "fps"
-                            value: win.clip?.fps ?? 24
+                            property: "maxFps"
+                            value: BatteryService.batteryAvailable && !BatteryService.isPluggedIn ? 30 : 1000
                         }
                     }
                 }
@@ -1763,6 +1759,22 @@ PluginComponent {
             readonly property rect sharpArea: areaAround(24)
             // Wider, downscaled copy for the frost blur.
             readonly property rect blurArea: areaAround(40)
+            // What the glass at rest can show of the wallpaper, which is all a live video clip needs: the
+            // body, as far around it as the frost (18 px at most) and, for "wrap", the lens (16) reach,
+            // and on to the screen edge, for the bar sliding in and the clock check.
+            readonly property rect liveArea: {
+                const b = lastShown;
+                if (!b || root.shapeMode !== "capsule")
+                    return blurArea; // the wings of the bar's own shape reach further
+                const m = root.lensMode === "wrap" ? 36 : 20;
+                const x0 = barVertical && anchors.left ? 0 : Math.max(0, b.x - m), y0 = !barVertical && anchors.top ? 0 : Math.max(0, b.y - m);
+                const x1 = barVertical && anchors.right ? screenW : Math.min(screenW, b.x + b.w + m), y1 = !barVertical && anchors.bottom ? screenH : Math.min(screenH, b.y + b.h + m);
+                return Qt.rect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
+            }
+            readonly property bool liveCovers: {
+                const c = liveVideo.item?.opacity === 1 ? clip?.rect : null, a = liveArea;
+                return !!c && c.x <= a.x + 0.5 && c.y <= a.y + 0.5 && c.x + c.width >= a.x + a.width - 0.5 && c.y + c.height >= a.y + a.height - 0.5;
+            }
             readonly property size blurSize: Qt.size(Math.max(1, Math.round(blurArea.width / 3)), Math.max(1, Math.round(blurArea.height / 3)))
 
             ShaderEffectSource {
