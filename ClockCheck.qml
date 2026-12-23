@@ -13,8 +13,8 @@ Item {
     id: check
     visible: false
 
-    // The glass window: beginClockCheck(), endClockCheck(), clockPositionAt(t), correctClock(),
-    // screen, modelData.
+    // The glass window: beginClockCheck(), endClockCheck(), refundClockCheck(), clockPositionAt(t),
+    // correctClock(), screen, modelData.
     property var clock: null
     // Folder of the current clip, which holds the fingerprints.
     property string folder: ""
@@ -39,7 +39,7 @@ Item {
     }
     onCanRunChanged: {
         if (!canRun)
-            stopCheck(0);
+            stopCheck(0, true);
     }
     // A new clip: measure against its fingerprints instead.
     onFolderChanged: stopCheck(2500)
@@ -98,9 +98,11 @@ Item {
     }
 
     // Stops the check in progress, if any, and tries again after `retryMs` if still wanted.
-    function stopCheck(retryMs) {
+    // `refund`: it wasn't the check's fault, so it doesn't count.
+    function stopCheck(retryMs, refund) {
         if (!token)
             return;
+        const t = token;
         watchdog.stop();
         if (shooter.running) {
             shooter.aborted = true;
@@ -109,6 +111,8 @@ Item {
         work.stop();
         job = null;
         release();
+        if (refund)
+            clock.refundClockCheck(t);
         if (retryMs > 0 && checkWanted)
             checkDelay.start(retryMs);
     }

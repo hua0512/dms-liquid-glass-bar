@@ -1,4 +1,5 @@
 import QtQuick
+import Quickshell
 import qs.Common
 import qs.DCommon.Widgets
 import qs.Modules.Plugins
@@ -7,69 +8,99 @@ PluginSettings {
     id: root
     pluginId: "liquidGlassBar"
 
-    StyledText {
-        width: parent.width
-        text: "Liquid Glass Bar"
+    component Heading: StyledText {
+        width: parent?.width ?? 0
+        topPadding: Theme.spacingM
         font.pixelSize: Theme.fontSizeLarge
         font.weight: Theme.fontWeightMedium
-        color: Theme.surfaceText
+        color: Theme.primary
+    }
+
+    // What live video glass is doing on each output right now, published by the plugin.
+    readonly property var liveStates: pluginService?.globalVars?.[pluginId]?.liveStates ?? ({})
+    readonly property var liveTexts: ({
+            "preparing": "Preparing the video. The glass shows a still frame until it's done.",
+            "playing": "Playing.",
+            "paused": "Paused, along with the wallpaper or while the bar is hidden.",
+            "restart": "Restart DMS (dms restart) to finish updating the plugin.",
+            "noffmpeg": "ffmpeg isn't installed, so the glass shows a still frame.",
+            "unreadable": "This video can't be read, so the glass shows a still frame.",
+            "toolong": "This video is longer than 10 minutes, so the glass shows a still frame.",
+            "toobig": "The prepared video would take more than 1 GB, so the glass shows a still frame.",
+            "diskfull": "The disk is nearly full, so the glass shows a still frame.",
+            "failed": "ffmpeg couldn't prepare this video, so the glass shows a still frame."
+        })
+    readonly property string liveText: {
+        const names = Object.keys(liveStates);
+        if (names.length === 0)
+            return "The wallpaper isn't a video right now.";
+        const line = name => liveTexts[liveStates[name]] ?? "";
+        if (names.every(name => liveStates[name] === liveStates[names[0]]))
+            return line(names[0]);
+        return names.map(name => name + ": " + line(name)).join("\n");
     }
 
     StyledText {
         width: parent.width
-        text: "Renders the wallpaper behind the bar through a refractive glass shader. Works best with the bar's own transparency at 0 and its compositor blur turned off."
+        text: "Works best with the bar's own transparency at 0 and its compositor blur turned off."
         font.pixelSize: Theme.fontSizeSmall
         color: Theme.surfaceVariantText
         wrapMode: Text.WordWrap
     }
 
-    ToggleSetting {
-        settingKey: "adaptiveForeground"
-        label: "Adaptive text colour"
-        description: "Like the macOS menu bar: the bar's text, icons and pills turn light over a dark wallpaper and dark over a light one, whatever the light/dark mode."
-        defaultValue: true
+    Heading {
+        text: "Glass"
+        topPadding: 0
     }
 
-    ToggleSetting {
-        settingKey: "hoverGlow"
-        label: "Hover glow"
-        description: "A soft light follows the pointer across the glass."
-        defaultValue: true
+    SliderSetting {
+        settingKey: "frost"
+        label: "Frost"
+        description: "Blur of the wallpaper seen through the glass."
+        defaultValue: 50
+        minimum: 0
+        maximum: 100
+        unit: "%"
     }
 
-    ToggleSetting {
-        settingKey: "showHideAnimation"
-        label: "Show/hide animation"
-        description: "The glass gently forms when the bar appears and melts away when it hides."
-        defaultValue: true
-    }
-
-    ToggleSetting {
-        settingKey: "liveVideo"
-        label: "Live video glass"
-        description: "With a video wallpaper, the glass moves along with the video instead of showing a still frame. Needs ffmpeg. Uses a little more battery: the glass shows frames of a small clip of the video behind the bar."
-        defaultValue: false
+    SliderSetting {
+        id: refraction
+        settingKey: "refraction"
+        label: "Refraction"
+        description: "How strongly the narrow rounded rim bends the wallpaper. 0 is flat glass."
+        defaultValue: 70
+        minimum: 0
+        maximum: 100
+        unit: "%"
     }
 
     SelectionSetting {
-        settingKey: "liveFps"
-        label: "Live video frame rate"
-        description: "How often the moving glass updates. Lower saves battery; 24 looks smooth for most videos."
+        visible: refraction.value > 0
+        settingKey: "lensMode"
+        label: "Edge lensing"
+        description: "Magnify bends light like a real convex rim, enlarging what lies just inside the edge. Wrap pulls what lies just beyond the edge into the rim."
         options: [
             {
-                "label": "15",
-                "value": "15"
+                "label": "Magnify",
+                "value": "magnify"
             },
             {
-                "label": "24",
-                "value": "24"
-            },
-            {
-                "label": "30",
-                "value": "30"
+                "label": "Wrap",
+                "value": "wrap"
             }
         ]
-        defaultValue: "24"
+        defaultValue: "magnify"
+    }
+
+    SliderSetting {
+        visible: refraction.value > 0
+        settingKey: "dispersion"
+        label: "Chromatic fringe"
+        description: "Colour separation in the refracted rim."
+        defaultValue: 15
+        minimum: 0
+        maximum: 100
+        unit: "%"
     }
 
     SelectionSetting {
@@ -90,30 +121,16 @@ PluginSettings {
     }
 
     SliderSetting {
-        settingKey: "refraction"
-        label: "Refraction"
-        description: "How strongly the narrow rounded rim bends the wallpaper. 0 is flat glass."
-        defaultValue: 70
+        settingKey: "shadow"
+        label: "Drop shadow"
+        defaultValue: 50
         minimum: 0
         maximum: 100
         unit: "%"
     }
 
-    SelectionSetting {
-        settingKey: "lensMode"
-        label: "Edge lensing"
-        description: "Magnify bends light like a real convex rim, enlarging what lies just inside the edge. Wrap pulls what lies just beyond the edge into the rim."
-        options: [
-            {
-                "label": "Magnify",
-                "value": "magnify"
-            },
-            {
-                "label": "Wrap",
-                "value": "wrap"
-            }
-        ]
-        defaultValue: "magnify"
+    Heading {
+        text: "Light and motion"
     }
 
     SliderSetting {
@@ -126,11 +143,46 @@ PluginSettings {
         unit: "%"
     }
 
+    ToggleSetting {
+        settingKey: "hoverGlow"
+        label: "Hover glow"
+        description: "A soft light follows the pointer across the glass."
+        defaultValue: true
+    }
+
+    ToggleSetting {
+        settingKey: "showHideAnimation"
+        label: "Show/hide animation"
+        description: "The glass gently forms when the bar appears and melts away when it hides."
+        defaultValue: true
+    }
+
+    Heading {
+        text: "Colour and text"
+    }
+
+    ToggleSetting {
+        settingKey: "adaptiveForeground"
+        label: "Adaptive text colour"
+        description: "Like the macOS menu bar: the bar's text, icons and pills turn light over a dark wallpaper and dark over a light one, whatever the light/dark mode."
+        defaultValue: true
+    }
+
     SliderSetting {
-        settingKey: "frost"
-        label: "Frost"
-        description: "Blur of the wallpaper seen through the glass."
+        settingKey: "contrast"
+        label: "Legibility scrim"
+        description: "A faint shade (at most about 6%) behind the text, only where the wallpaper fights the text colour."
         defaultValue: 50
+        minimum: 0
+        maximum: 100
+        unit: "%"
+    }
+
+    SliderSetting {
+        settingKey: "contentTint"
+        label: "Wallpaper tint"
+        description: "Lets the glass pick up the colours of the wallpaper behind it."
+        defaultValue: 30
         minimum: 0
         maximum: 100
         unit: "%"
@@ -147,16 +199,18 @@ PluginSettings {
     }
 
     SliderSetting {
-        settingKey: "dispersion"
-        label: "Chromatic fringe"
-        description: "Colour separation in the refracted rim."
-        defaultValue: 15
+        id: tintStrength
+        settingKey: "tintStrength"
+        label: "Tint strength"
+        description: "Colours the glass itself. 0 leaves it clear."
+        defaultValue: 0
         minimum: 0
-        maximum: 100
+        maximum: 60
         unit: "%"
     }
 
     SelectionSetting {
+        visible: tintStrength.value > 0
         settingKey: "tintMode"
         label: "Tint colour"
         description: "Auto uses white in light mode and near-black in dark mode."
@@ -185,41 +239,46 @@ PluginSettings {
         defaultValue: "auto"
     }
 
-    SliderSetting {
-        settingKey: "tintStrength"
-        label: "Tint strength"
-        defaultValue: 0
-        minimum: 0
-        maximum: 60
-        unit: "%"
+    Heading {
+        text: "Video wallpapers"
     }
 
-    SliderSetting {
-        settingKey: "contentTint"
-        label: "Wallpaper tint"
-        description: "Lets the glass pick up the colours of the wallpaper behind it."
-        defaultValue: 30
-        minimum: 0
-        maximum: 100
-        unit: "%"
+    ToggleSetting {
+        id: liveVideo
+        settingKey: "liveVideo"
+        label: "Live video glass"
+        description: "With a video wallpaper, the glass moves along with the video instead of showing a still frame. Needs ffmpeg. Uses a little more battery: the glass shows frames of a small clip of the video behind the bar."
+        defaultValue: false
     }
 
-    SliderSetting {
-        settingKey: "contrast"
-        label: "Legibility scrim"
-        description: "A faint shade (at most about 6%) behind the text, only where the wallpaper fights the text colour."
-        defaultValue: 50
-        minimum: 0
-        maximum: 100
-        unit: "%"
+    StyledText {
+        visible: liveVideo.value
+        width: parent.width
+        text: root.liveText
+        font.pixelSize: Theme.fontSizeSmall
+        color: Theme.primary
+        wrapMode: Text.WordWrap
     }
 
-    SliderSetting {
-        settingKey: "shadow"
-        label: "Drop shadow"
-        defaultValue: 50
-        minimum: 0
-        maximum: 100
-        unit: "%"
+    SelectionSetting {
+        visible: liveVideo.value
+        settingKey: "liveFps"
+        label: "Live video frame rate"
+        description: "How often the moving glass updates. Lower saves battery; 24 looks smooth for most videos."
+        options: [
+            {
+                "label": "15",
+                "value": "15"
+            },
+            {
+                "label": "24",
+                "value": "24"
+            },
+            {
+                "label": "30",
+                "value": "30"
+            }
+        ]
+        defaultValue: "24"
     }
 }

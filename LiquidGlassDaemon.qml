@@ -14,39 +14,67 @@ import qs.Modules.Plugins
 PluginComponent {
     id: root
 
-    function setting(key, fallback) {
-        const v = pluginData ? pluginData[key] : undefined;
-        if (v === undefined || v === null || v === "")
-            return fallback;
-        const n = Number(v);
-        return isNaN(n) ? fallback : n;
+    // Every setting: its default, and either its range or the values it can have.
+    readonly property var settingSpecs: ({
+            "refraction": { "def": 70, "min": 0, "max": 100 },
+            "rimHighlight": { "def": 70, "min": 0, "max": 100 },
+            "frost": { "def": 50, "min": 0, "max": 100 },
+            "saturation": { "def": 108, "min": 50, "max": 250 },
+            "tintStrength": { "def": 0, "min": 0, "max": 60 },
+            "dispersion": { "def": 15, "min": 0, "max": 100 },
+            "contrast": { "def": 50, "min": 0, "max": 100 },
+            "shadow": { "def": 50, "min": 0, "max": 100 },
+            "contentTint": { "def": 30, "min": 0, "max": 100 },
+            "liveFps": { "def": "24", "values": ["15", "24", "30"] },
+            "tintMode": { "def": "auto", "values": ["auto", "white", "black", "surface", "primary"] },
+            "lensMode": { "def": "magnify", "values": ["magnify", "wrap"] },
+            "shape": { "def": "capsule", "values": ["capsule", "bar"] },
+            "hoverGlow": { "def": true, "values": [true, false] },
+            "showHideAnimation": { "def": true, "values": [true, false] },
+            "adaptiveForeground": { "def": true, "values": [true, false] },
+            "liveVideo": { "def": false, "values": [true, false] }
+        })
+
+    // The value as the setting stores it, or undefined if it can't have that value.
+    function checkedSetting(key, value) {
+        const spec = settingSpecs[key];
+        if (spec.values)
+            return spec.values.find(v => String(v) === String(value));
+        const n = value === "" || value === null || value === undefined ? NaN : Number(value);
+        return n >= spec.min && n <= spec.max ? n : undefined;
     }
 
-    readonly property real refraction: setting("refraction", 70) / 100
-    readonly property real rimHighlight: setting("rimHighlight", 70) / 100
-    readonly property real frost: setting("frost", 50) / 100
-    readonly property real saturation: setting("saturation", 108) / 100
-    readonly property real tintStrength: setting("tintStrength", 0) / 100
-    readonly property real dispersion: setting("dispersion", 15) / 100
-    readonly property real scrim: setting("contrast", 50) / 100
-    readonly property real shadow: setting("shadow", 50) / 100
+    function setting(key) {
+        return checkedSetting(key, pluginData?.[key]) ?? settingSpecs[key].def;
+    }
+
+    readonly property real refraction: setting("refraction") / 100
+    readonly property real rimHighlight: setting("rimHighlight") / 100
+    readonly property real frost: setting("frost") / 100
+    readonly property real saturation: setting("saturation") / 100
+    readonly property real tintStrength: setting("tintStrength") / 100
+    readonly property real dispersion: setting("dispersion") / 100
+    readonly property real scrim: setting("contrast") / 100
+    readonly property real shadow: setting("shadow") / 100
     // Average wallpaper colour mixed into the glass, so it picks up its surroundings.
-    readonly property real contentTint: setting("contentTint", 30) / 100
+    readonly property real contentTint: setting("contentTint") / 100
     // A soft light that follows the pointer over the bar.
-    readonly property bool hoverGlow: pluginData?.hoverGlow ?? true
+    readonly property bool hoverGlow: setting("hoverGlow")
     // Glass materializes and dematerializes when the bar shows or hides.
-    readonly property bool showHideAnimation: pluginData?.showHideAnimation ?? true
+    readonly property bool showHideAnimation: setting("showHideAnimation") && motion
+    // DMS's own "reduce motion" setting.
+    readonly property bool motion: !(Theme.reduceMotion ?? false)
     // Bend the moving picture of a video wallpaper instead of its still frame (decodes it again).
-    readonly property bool liveVideo: pluginData?.liveVideo ?? false
+    readonly property bool liveVideo: setting("liveVideo")
     // Frame rate of the live video glass: caps both the frames shown and the glass redraws.
-    readonly property int liveFps: [15, 24, 30].indexOf(setting("liveFps", 24)) >= 0 ? setting("liveFps", 24) : 24
+    readonly property int liveFps: Number(setting("liveFps"))
     // Re-colour the bar's widgets light or dark to suit what is behind the bar (like the macOS
     // menu bar), independent of the global light/dark mode.
-    readonly property bool adaptiveForeground: pluginData?.adaptiveForeground ?? true
-    readonly property string tintMode: pluginData?.tintMode ?? "auto"
-    readonly property string lensMode: pluginData?.lensMode ?? "magnify"
+    readonly property bool adaptiveForeground: setting("adaptiveForeground")
+    readonly property string tintMode: setting("tintMode")
+    readonly property string lensMode: setting("lensMode")
     // "capsule" draws fully rounded ends inside the bar's body; "bar" follows the bar's own corners.
-    readonly property string shapeMode: pluginData?.shape ?? "capsule"
+    readonly property string shapeMode: setting("shape")
 
     // Canvas channels are bytes: share their linear-light values across probes and bars.
     readonly property var linearChannel: {
@@ -204,8 +232,87 @@ PluginComponent {
     // Per output, the bar window checking its video clock right now ({key, at}), so two bars on
     // one output never check (and correct) the same clock at once.
     property var checkOwners: ({})
+
+    // ---- live video clips (cut by VideoStrip.qml) ---------------------------------------------
+
+    readonly property string cacheDir: (Quickshell.env("XDG_CACHE_HOME") || Quickshell.env("HOME") + "/.cache") + "/dms-liquid-glass-bar"
     // Clip folder each glass window is using, kept when the cache is pruned.
     property var clipsInUse: ({})
+
+    // One clip is cut at a time, and never while the cache is being pruned: two outputs often need
+    // the very same clip, and a clip just picked for one output must not be pruned for another.
+    property string cutOwner: ""
+    signal cutFreed
+    function takeCut(who) {
+        if (cutOwner !== "" && cutOwner !== who)
+            return false;
+        cutOwner = who;
+        return true;
+    }
+    function releaseCut(who) {
+        if (cutOwner !== who)
+            return;
+        cutOwner = "";
+        cutFreed();
+    }
+    onCutFreed: {
+        if (pruneTimer.waiting)
+            pruneTimer.prune();
+    }
+
+    function pruneClips() {
+        pruneTimer.restart();
+    }
+    Timer {
+        id: pruneTimer
+        property bool waiting: false
+        interval: 5000
+        function prune() {
+            waiting = !root.takeCut("prune");
+            if (waiting)
+                return;
+            pruner.keep = Object.values(root.clipsInUse).filter(f => f);
+            pruner.running = true;
+        }
+        onTriggered: prune()
+    }
+    // Keeps the cache under about 200 MB: the least recently used clips go first, never one in use.
+    Process {
+        id: pruner
+        property var keep: []
+        command: ["sh", "-c", [
+                'dir=$1; shift',
+                '[ $# -gt 0 ] && touch -c "$@"',
+                'total=0',
+                'ls -1td "$dir"/*/ | grep -v "\\.part/$" | while IFS= read -r f; do',
+                '    f=${f%/}',
+                '    total=$((total + $(du -sk -- "$f" | cut -f1)))',
+                '    [ "$total" -gt 204800 ] || continue',
+                '    keep=',
+                '    for k in "$@"; do [ "$f" = "$k" ] && keep=1; done',
+                '    [ -n "$keep" ] || rm -rf -- "$f"',
+                'done'
+            ].join("\n"), "sh", root.cacheDir].concat(keep)
+        onRunningChanged: {
+            if (!running)
+                root.releaseCut("prune");
+        }
+    }
+
+    // What live video glass is doing on each output, for the settings page and `status`: preparing,
+    // playing, paused, restart, or one of VideoStrip.qml's problems.
+    property var liveStates: ({})
+    function setLiveState(screenName, state) {
+        if (!screenName || (liveStates[screenName] ?? "") === state)
+            return;
+        const next = Object.assign({}, liveStates);
+        if (state)
+            next[screenName] = state;
+        else
+            delete next[screenName];
+        liveStates = next;
+        pluginService?.setGlobalVar(pluginId, "liveStates", next);
+    }
 
     Timer {
         id: keyPrune
@@ -250,7 +357,8 @@ PluginComponent {
                     "w": bar.width,
                     "h": bar.height,
                     "vertical": bar.isVertical ?? false,
-                    "screen": bar.screen
+                    "screen": bar.screen,
+                    "screenName": bar.screen?.name ?? ""
                 };
             }
             // Where the bar was, so the glass stays put while DMS swaps the bar's window.
@@ -266,7 +374,8 @@ PluginComponent {
                     "w": 1,
                     "h": 1,
                     "vertical": false,
-                    "screen": null
+                    "screen": null,
+                    "screenName": ""
                 })
 
             // ---- bar shape tracking -------------------------------------------------------
@@ -327,22 +436,16 @@ PluginComponent {
                 detach();
                 const ci = bar?.contentItem;
                 const s = ci ? findItem(ci, 0, isBarSurface) : null;
-                if (!s) {
+                let b = null;
+                for (let i = 0; s && !b && i < s.children.length; i++) {
+                    if (s.children[i].motion !== undefined && s.children[i].topLeftRadius !== undefined)
+                        b = s.children[i];
+                }
+                if (!b) {
                     geo = {
                         "valid": false
                     };
                     setShown(false);
-                    retryAttach.again();
-                    return;
-                }
-                let b = null;
-                for (let i = 0; i < s.children.length; i++) {
-                    if (s.children[i].motion !== undefined && s.children[i].topLeftRadius !== undefined) {
-                        b = s.children[i];
-                        break;
-                    }
-                }
-                if (!b) {
                     retryAttach.again();
                     return;
                 }
@@ -409,8 +512,9 @@ PluginComponent {
 
             // Which foreground reads better over the wallpaper behind the text band of the glass:
             // the 10th-percentile contrast of light and of dark text, measured on the CPU from a
-            // tiny downsample whenever the wallpaper or the bar geometry changes. Using a low
-            // percentile rather than the mean keeps light text off a bar with bright patches.
+            // tiny grab of the wallpaper as the glass lays it out, whenever the wallpaper or the bar
+            // geometry changes. Using a low percentile rather than the mean keeps light text off a
+            // bar with bright patches.
             readonly property bool needsProbe: root.adaptiveForeground || root.contentTint > 0
             onNeedsProbeChanged: requestProbe()
             property color avgColor: "transparent"
@@ -427,19 +531,43 @@ PluginComponent {
                 lightScore = light;
                 darkScore = dark;
                 // Hysteresis: only switch when the other choice is clearly better.
+                let want = wantLightFg;
                 if (first)
-                    wantLightFg = light > dark;
+                    want = light > dark;
                 else if (wantLightFg && dark > light * 1.2)
-                    wantLightFg = false;
+                    want = false;
                 else if (!wantLightFg && light > dark * 1.2)
-                    wantLightFg = true;
+                    want = true;
+                // Fade only when the wallpaper asks for another colour. When the theme switches
+                // between light and dark the text keeps its colour, so that has to be instant.
+                _fadeRemap = root.motion;
+                wantLightFg = want;
+                _fadeRemap = false;
             }
+            property bool _fadeRemap: false
             onRemapActiveChanged: setRemap(remapActive)
+
+            // 0..1: how far the bar's widgets are re-coloured.
+            property real remapAmount: 0
+            NumberAnimation {
+                id: remapFade
+                target: win
+                property: "remapAmount"
+                duration: 250
+                easing.type: Easing.InOutQuad
+                onFinished: {
+                    if (win.remapAmount <= 0)
+                        win.dropRemap();
+                }
+            }
 
             function setRemap(on) {
                 const t = fgTarget;
-                if (!t)
+                remapFade.stop();
+                if (!t) {
+                    remapAmount = 0;
                     return;
+                }
                 try {
                     if (on) {
                         // Leave the item alone if DMS ever layers it itself.
@@ -447,24 +575,35 @@ PluginComponent {
                             return;
                         t.layer.effect = remapEffect;
                         t.layer.enabled = true;
-                    } else if (t.layer.effect === remapEffect) {
-                        t.layer.enabled = false;
-                        t.layer.effect = null;
+                    } else if (t.layer.effect !== remapEffect) {
+                        return;
                     }
                 } catch (e) {
                     console.warn("liquidGlassBar: could not re-colour the bar:", e);
+                    return;
+                }
+                if (_fadeRemap && shown) {
+                    remapFade.to = on ? 1 : 0;
+                    remapFade.start();
+                    return;
+                }
+                remapAmount = on ? 1 : 0;
+                if (!on)
+                    dropRemap();
+            }
+
+            function dropRemap() {
+                const t = fgTarget;
+                if (t && t.layer.effect === remapEffect) {
+                    t.layer.enabled = false;
+                    t.layer.effect = null;
                 }
             }
 
             function requestProbe() {
                 // A stable callback lets Qt.callLater coalesce requests from the same change.
                 if (needsProbe)
-                    Qt.callLater(win.paintProbe);
-            }
-
-            function paintProbe() {
-                if (needsProbe)
-                    lumaProbe.requestPaint();
+                    Qt.callLater(win.probe);
             }
 
             function vec(c) {
@@ -472,8 +611,13 @@ PluginComponent {
                 return Qt.vector4d(q.r, q.g, q.b, 1);
             }
 
-            // Same roles in the opposite light/dark palette.
-            readonly property var otherPalette: Theme.wallpaperThemeData(!Theme.isLightMode) ?? ({})
+            // Same roles in the opposite light/dark palette. DMS has none until it has generated the
+            // wallpaper's colours, and then gives the current one again: use plain colours then.
+            readonly property var otherPalette: {
+                const p = Theme.wallpaperThemeData(!Theme.isLightMode);
+                const lum = c => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+                return p?.surfaceText && lum(Qt.color(p.surfaceText)) > 0.5 !== lum(Theme.surfaceText) > 0.5 ? p : ({});
+            }
             readonly property color dstTextColor: (SettingsData.widgetColorMode === "colorful" ? otherPalette.primary : otherPalette.surfaceText) ?? (themeLightFg ? "#1b1b1f" : "#e4e1e6")
             readonly property color dstVariantColor: otherPalette.surfaceVariantText ?? dstTextColor
             readonly property color dstPrimaryColor: otherPalette.primary ?? Theme.primary
@@ -494,7 +638,8 @@ PluginComponent {
                     property vector4d dstFill: win.vec(win.dstFillColor)
                     property real tolerance: 0.02
                     property real fillAlpha: SettingsData.barWidgetTransparency(win.bar?.barConfig)
-                    fragmentShader: Qt.resolvedUrl("shaders/fg_remap.frag.qsb") + "?v=11"
+                    property real amount: win.remapAmount
+                    fragmentShader: Qt.resolvedUrl("shaders/fg_remap.frag.qsb") + "?v=12"
                 }
             }
 
@@ -507,176 +652,149 @@ PluginComponent {
                 }
             }
 
+            // The grab can't start, or comes back empty, while the window or the picture isn't
+            // rendering yet: try again a few times.
             Timer {
                 id: probeRetry
                 property int attempts: 0
                 interval: 150
-                onTriggered: win.paintProbe()
+                function again() {
+                    if (attempts >= 8)
+                        return;
+                    attempts++;
+                    restart();
+                }
+                onTriggered: win.probe()
             }
 
-            // With live video glass the picture keeps changing, so the probe re-measures a small grab
-            // of it every few seconds instead (never per frame); hysteresis in chooseForeground keeps
-            // the text colour from flickering.
+            // With live video glass the picture keeps changing, so the probe looks again every few
+            // seconds (never per frame); hysteresis in chooseForeground keeps the text colour from
+            // flickering.
             readonly property bool liveProbing: liveVideo.item?.playing === true && shown && needsProbe
-            property var grabResult: null
             Timer {
-                id: liveProbe
                 interval: 4000
                 repeat: true
                 running: win.liveProbing
-                onTriggered: wallRoot.grabToImage(r => {
+                onTriggered: win.probe(true)
+            }
+
+            // Relative luminance (linear) and WCAG contrast against light and dark text.
+            readonly property real lightY: 0.75
+            readonly property real darkY: 0.012
+
+            // What was measured last: nothing to do until one of these changes.
+            property string probeKey: ""
+            property var grabResult: null
+
+            function probe(live) {
+                if (!needsProbe)
+                    return;
+                if (wallpaperIsColor) {
+                    const c = Qt.color(wallpaper);
+                    const lin = v => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+                    const y = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+                    avgColor = c;
+                    probeKey = "";
+                    chooseForeground((lightY + 0.05) / (y + 0.05), (y + 0.05) / (darkY + 0.05));
+                    return;
+                }
+                // Only measure the bar at rest on screen, never mid-slide or while hidden, and only
+                // once the new wallpaper is more than half faded in (see showPicture).
+                if (wallImg.status !== Image.Ready || !geo.valid || !revealed || probeSettle.running || fadePending || oldAmount > 0.5)
+                    return;
+                const b = geo.body;
+                const key = JSON.stringify([pictureUrl, wallImg.fillMode, String(SettingsData.effectiveWallpaperBackgroundColor), wallScroll, screenW, screenH, pxRatio, winX + b.x, winY + b.y, b.z, b.w]);
+                if (key === probeKey && live !== true)
+                    return;
+                const ok = picture.grabToImage(r => {
+                    win.probeKey = key;
                     win.grabResult = r;
-                }, Qt.size(384, Math.max(1, Math.round(384 * win.screenH / Math.max(1, win.screenW)))))
+                }, Qt.size(lumaProbe.width, lumaProbe.height));
+                if (!ok)
+                    probeRetry.again();
             }
-            onLiveProbingChanged: {
-                if (!liveProbing)
-                    grabResult = null;
-            }
+
             Image {
                 id: grabImg
                 width: 1
                 height: 1
                 opacity: 0
                 source: win.grabResult?.url ?? ""
-                asynchronous: true
                 cache: false
-                onStatusChanged: {
-                    if (status === Image.Ready)
-                        win.requestProbe();
-                }
-            }
-            readonly property var probeSource: grabImg.status === Image.Ready && grabResult ? grabImg : probeImg
-
-            // A small copy of the wallpaper (native aspect) just for measuring.
-            Image {
-                id: probeImg
-                width: 1
-                height: 1
-                opacity: 0
-                source: win.needsProbe ? win.wallpaperUrl : ""
-                asynchronous: true
-                cache: false
-                sourceSize.width: 384
-                onStatusChanged: {
-                    if (status === Image.Ready) {
-                        probeRetry.stop();
-                        probeRetry.attempts = 0;
-                        lumaProbe.lastProbeKey = "";
-                        win.requestProbe();
-                    }
-                }
+                onStatusChanged: lumaProbe.wanted()
+                onSourceChanged: lumaProbe.wanted()
             }
 
+            // Reads the grab's pixels: the whole output, scaled down.
             Canvas {
                 id: lumaProbe
-                // Whole wallpaper, drawn at the probe image's aspect.
                 width: 384
-                height: Math.max(1, Math.round(384 * (win.probeSource.implicitHeight || 216) / (win.probeSource.implicitWidth || 384)))
+                height: Math.max(1, Math.round(384 * win.screenH / Math.max(1, win.screenW)))
                 opacity: 0
                 renderStrategy: Canvas.Immediate
                 renderTarget: Canvas.Image
-                property string lastProbeKey: ""
+
+                function wanted() {
+                    if (grabImg.status === Image.Ready)
+                        requestPaint();
+                }
 
                 onPaint: {
-                    if (!win.needsProbe)
+                    const g = win.geo;
+                    if (!win.needsProbe || grabImg.status !== Image.Ready || !g.valid || !win.revealed)
                         return;
                     const ctx = getContext("2d");
                     if (!ctx)
                         return;
-                    // Relative luminance (linear) and WCAG contrast against light and dark text.
-                    const lin = v => v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
-                    const lumY = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
-                    const lightY = 0.75, darkY = 0.012;
-                    if (win.wallpaperIsColor) {
-                        const c = Qt.color(win.wallpaper);
-                        win.avgColor = c;
-                        const y = lumY(c.r, c.g, c.b);
-                        win.chooseForeground((lightY + 0.05) / (y + 0.05), (y + 0.05) / (darkY + 0.05));
-                        return;
-                    }
-                    const g = win.geo;
-                    // Only measure the bar at rest on screen, never mid-slide or while hidden.
-                    const src = win.probeSource;
-                    // A grab of the live picture is already laid out like the screen.
-                    const grabbed = src === grabImg;
-                    if (src.status !== Image.Ready || !g.valid || !win.revealed || probeSettle.running)
-                        return;
                     const cw = width, ch = height;
-                    const W = win.screenW, H = win.screenH;
-                    const scroll = win.wallScroll;
-                    const probeKey = JSON.stringify([win.wallpaperUrl, grabbed ? String(grabImg.source) : "", wallImg.fillMode, scroll, W, H, win.pxRatio, cw, ch,
-                        win.winX + g.body.x, win.winY + g.body.y, g.body.z, g.body.w]);
-                    if (probeKey === lastProbeKey)
-                        return;
                     ctx.clearRect(0, 0, cw, ch);
                     // Qt's canvas scales item sources by the device pixel ratio; compensate, and fall
                     // back to the plain size if the image then doesn't cover the canvas.
-                    ctx.drawImage(src, 0, 0, cw / win.pxRatio, ch / win.pxRatio);
+                    ctx.drawImage(grabImg, 0, 0, cw / win.pxRatio, ch / win.pxRatio);
                     if (ctx.getImageData(Math.floor(cw * 0.9), Math.floor(ch * 0.9), 1, 1).data[3] === 0) {
                         ctx.clearRect(0, 0, cw, ch);
-                        ctx.drawImage(src, 0, 0, cw, ch);
+                        ctx.drawImage(grabImg, 0, 0, cw, ch);
                     }
-                    // Where the output sits on the canvas, using the wallpaper's fill mode.
-                    // (ox, oy) is the screen point over the middle of the canvas.
-                    let kx = W / cw, ky = H / ch, ox = W / 2, oy = H / 2;
-                    if (grabbed) {
-                        // already screen-shaped
-                    } else if (scroll) {
-                        // Scrolling mode places the whole image explicitly (wallScroll).
-                        kx = scroll.w / cw;
-                        ky = scroll.h / ch;
-                        ox = scroll.x + scroll.w / 2;
-                        oy = scroll.y + scroll.h / 2;
-                    } else if (wallImg.fillMode === Image.PreserveAspectCrop)
-                        kx = ky = Math.max(kx, ky);
-                    else if (wallImg.fillMode === Image.PreserveAspectFit || wallImg.fillMode === Image.Pad)
-                        kx = ky = Math.min(kx, ky);
-                    // The text band: the middle 60% of the glass body.
-                    const bx = win.winX + g.body.x, by = win.winY + g.body.y + g.body.w * 0.2;
-                    let x0 = Math.floor((bx - ox) / kx + cw / 2), y0 = Math.floor((by - oy) / ky + ch / 2);
-                    let x1 = Math.ceil((bx + g.body.z - ox) / kx + cw / 2), y1 = Math.ceil((by + g.body.w * 0.6 - oy) / ky + ch / 2);
-                    x0 = Math.max(0, Math.min(cw - 1, x0));
-                    y0 = Math.max(0, Math.min(ch - 1, y0));
-                    x1 = Math.max(x0 + 1, Math.min(cw, x1));
-                    y1 = Math.max(y0 + 1, Math.min(ch, y1));
-                    const data = ctx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+                    // The glass body on the canvas, and the text band: its middle 60%.
+                    const kx = win.screenW / cw, ky = win.screenH / ch;
+                    const row = y => Math.max(0, Math.min(ch - 1, Math.floor(y / ky)));
+                    const top = win.winY + g.body.y;
+                    const x0 = Math.max(0, Math.min(cw - 1, Math.floor((win.winX + g.body.x) / kx)));
+                    const x1 = Math.max(x0 + 1, Math.min(cw, Math.ceil((win.winX + g.body.x + g.body.z) / kx)));
+                    const y0 = row(top), y1 = Math.max(y0 + 1, Math.min(ch, Math.ceil((top + g.body.w) / ky)));
+                    const t0 = row(top + g.body.w * 0.2), t1 = Math.max(t0 + 1, Math.min(ch, Math.ceil((top + g.body.w * 0.8) / ky)));
+                    const w = x1 - x0;
+                    const data = ctx.getImageData(x0, y0, w, y1 - y0).data;
                     const linear = root.linearChannel;
                     const luminances = [];
+                    // The whole body's average colour is the content tint.
+                    let r = 0, gg = 0, bb = 0, n = 0;
                     for (let i = 0; i < data.length; i += 4) {
                         if (data[i + 3] === 0)
                             continue;
-                        luminances.push(0.2126 * linear[data[i]] + 0.7152 * linear[data[i + 1]] + 0.0722 * linear[data[i + 2]]);
+                        const lr = linear[data[i]], lg = linear[data[i + 1]], lb = linear[data[i + 2]];
+                        r += lr;
+                        gg += lg;
+                        bb += lb;
+                        n++;
+                        const y = y0 + Math.floor(i / 4 / w);
+                        if (y >= t0 && y < t1)
+                            luminances.push(0.2126 * lr + 0.7152 * lg + 0.0722 * lb);
                     }
-                    if (luminances.length > 0) {
-                        probeRetry.attempts = 0;
-                        // Average colour of the whole glass body, for the content tint.
-                        const by0 = Math.max(0, Math.min(ch - 1, Math.floor((win.winY + g.body.y - oy) / ky + ch / 2)));
-                        const by1 = Math.max(by0 + 1, Math.min(ch, Math.ceil((win.winY + g.body.y + g.body.w - oy) / ky + ch / 2)));
-                        const all = ctx.getImageData(x0, by0, x1 - x0, by1 - by0).data;
-                        let r = 0, gg = 0, bb = 0, n = 0;
-                        for (let i = 0; i < all.length; i += 4) {
-                            if (all[i + 3] === 0)
-                                continue;
-                            r += linear[all[i]];
-                            gg += linear[all[i + 1]];
-                            bb += linear[all[i + 2]];
-                            n++;
-                        }
-                        const enc = v => v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
-                        if (n > 0)
-                            win.avgColor = Qt.rgba(enc(r / n), enc(gg / n), enc(bb / n), 1);
-                        // Dark contrast increases with luminance; light contrast decreases.
-                        // One sort gives exactly the same two 10th percentiles as before.
-                        luminances.sort((a, b) => a - b);
-                        const p10 = Math.floor(luminances.length * 0.1);
-                        lastProbeKey = probeKey;
-                        win.chooseForeground((lightY + 0.05) / (luminances[luminances.length - 1 - p10] + 0.05),
-                            (luminances[p10] + 0.05) / (darkY + 0.05));
-                    } else if (probeRetry.attempts < 8) {
-                        // The canvas sees a freshly decoded image only from the next frame on.
-                        probeRetry.attempts++;
-                        probeRetry.restart();
+                    if (luminances.length === 0) {
+                        // The canvas sees a fresh image only from the next frame on.
+                        win.probeKey = "";
+                        probeRetry.again();
+                        return;
                     }
+                    probeRetry.attempts = 0;
+                    const enc = v => v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+                    win.avgColor = Qt.rgba(enc(r / n), enc(gg / n), enc(bb / n), 1);
+                    // Dark contrast increases with luminance; light contrast decreases: one sort
+                    // gives both 10th percentiles.
+                    luminances.sort((a, b) => a - b);
+                    const p10 = Math.floor(luminances.length * 0.1);
+                    win.chooseForeground((win.lightY + 0.05) / (luminances[luminances.length - 1 - p10] + 0.05), (luminances[p10] + 0.05) / (win.darkY + 0.05));
                 }
             }
 
@@ -953,14 +1071,13 @@ PluginComponent {
             }
 
             Component.onCompleted: {
+                syncWallpaper();
                 Qt.callLater(updateClock);
-                Qt.callLater(refreshStrip);
                 attach();
             }
             Component.onDestruction: {
                 detach();
-                if (root.clipsInUse[modelData] === stripFile)
-                    delete root.clipsInUse[modelData];
+                root.setLiveState(lastPlacement.screenName, "");
                 for (const name in root.checkOwners) {
                     if (root.checkOwners[name]?.key === modelData)
                         delete root.checkOwners[name];
@@ -1003,7 +1120,10 @@ PluginComponent {
                     win.restacking = false;
                 });
             }
-            visible: mapped && !restacking
+            // Without a bar the glass only lingers to melt away, which an unplugged output can't
+            // show: the compositor would put it on another one.
+            readonly property bool screenThere: bar !== null || Quickshell.screens.some(s => s.name === lastPlacement.screenName)
+            visible: mapped && !restacking && screenThere
             exclusionMode: ExclusionMode.Ignore
             // niri draws the Bottom layer inside each workspace, so the glass would slide away on a
             // workspace switch and shrink into the overview while the bar stays put. On the
@@ -1047,18 +1167,117 @@ PluginComponent {
 
             // ---- wallpaper, laid out exactly like DMS's WallpaperBackground -----------------
 
-            readonly property string wallpaper: {
+            // The wallpaper as set (which may be a video), and the picture that stands for it: the
+            // path itself, or a video's still frame, which DMS may still have to make.
+            readonly property string sourcePath: {
                 const _deps = [SessionData.wallpaperPath, SessionData.monitorWallpapers, SessionData.isLightMode, SessionData.perMonitorWallpaper];
-                return VideoWallpaperService.imageFor(SessionData.getMonitorWallpaper(screen?.name ?? "") || "");
+                return SessionData.getMonitorWallpaper(screen?.name ?? "") || "";
             }
+            readonly property string stillPath: VideoWallpaperService.imageFor(sourcePath)
+            readonly property bool stillPending: stillIsPending()
+            function stillIsPending() {
+                return VideoWallpaperService.framePending ? VideoWallpaperService.framePending(sourcePath) : false;
+            }
+            onStillPathChanged: syncWallpaper()
+            onStillPendingChanged: syncWallpaper()
+
+            // The wallpaper shown: like DMS, keeps the previous one until a new video's still frame
+            // is there.
+            property string wallpaper: ""
             readonly property bool wallpaperIsColor: wallpaper.startsWith("#")
-            onWallpaperChanged: requestProbe()
-            readonly property string wallpaperUrl: {
-                if (!wallpaper || wallpaperIsColor)
-                    return "";
-                if (wallpaper.startsWith("file://"))
-                    return wallpaper;
-                return "file://" + wallpaper.split('/').map(s => encodeURIComponent(s)).join('/');
+            property string pictureUrl: ""
+
+            function syncWallpaper() {
+                if (!stillPath && stillIsPending()) {
+                    _lateStill = true;
+                    return;
+                }
+                const late = _lateStill;
+                _lateStill = false;
+                if (wallpaper === stillPath)
+                    return;
+                const atOnce = changesAtOnce();
+                wallpaper = stillPath;
+                showPicture(!wallpaper || wallpaperIsColor ? "" : wallpaper.startsWith("file://") ? wallpaper : "file://" + wallpaper.split('/').map(s => encodeURIComponent(s)).join('/'), atOnce ? 0 : late ? 300 : transitionMs);
+                requestProbe();
+                Qt.callLater(updateClock);
+            }
+
+            // The new video's still frame wasn't there yet: DMS already plays the video by now, so
+            // the glass catches up quickly.
+            property bool _lateStill: false
+
+            // Whether DMS swaps the wallpaper now without its transition.
+            function changesAtOnce() {
+                if (SessionData.wallpaperTransition === "none" || (CompositorService.isNiri && SessionData.isSwitchingMode))
+                    return true;
+                if (typeof ConfigProfileService !== "undefined" && ConfigProfileService.switching)
+                    return true;
+                // While it scrolls the wallpaper with the workspaces.
+                const pos = wallScrolling ? SessionData.monitorScrollPositions?.[screen?.name ?? ""] : null;
+                return !!pos && !(pos.scrollX === 50 && pos.scrollY === 50);
+            }
+            readonly property int transitionMs: SessionData.wallpaperTransitionDuration ?? 1000
+
+            // ---- fading with the wallpaper --------------------------------------------------
+
+            // DMS loads a new picture, then fades it in. The glass does the same at the same time:
+            // the old picture (wallOld) stays on top of the new one and fades away. Fading stands in
+            // for DMS's other transitions too, where the strip behind the bar changes over about
+            // the same time.
+            property real oldAmount: 0
+            // The new picture is still loading.
+            property bool fadePending: false
+
+            function showPicture(url, fadeMs) {
+                const old = pictureUrl;
+                if (url === old)
+                    return;
+                endFade();
+                if (old && url && fadeMs > 0 && root.motion && shown && wallImg.status === Image.Ready) {
+                    // Still in Qt's image cache (wallImg shows it), so it's there at once.
+                    wallOld.source = old;
+                    if (wallOld.status === Image.Ready) {
+                        fade.duration = fadeMs;
+                        oldAmount = 1;
+                        fadePending = true;
+                    }
+                }
+                pictureUrl = url;
+                if (wallImg.status === Image.Ready)
+                    pictureLoaded(); // it was in the cache too
+            }
+
+            function pictureLoaded() {
+                if (!fadePending) {
+                    requestProbe();
+                    return;
+                }
+                fadePending = false;
+                fade.restart();
+            }
+
+            function endFade() {
+                fade.stop();
+                fadePending = false;
+                oldAmount = 0;
+                wallOld.source = "";
+            }
+
+            NumberAnimation {
+                id: fade
+                target: win
+                property: "oldAmount"
+                from: 1
+                to: 0
+                easing.type: Easing.InOutCubic
+                onFinished: win.endFade()
+            }
+            // Halfway, the new picture takes over: time to pick the text colour for it.
+            readonly property bool newPictureLeads: oldAmount <= 0.5
+            onNewPictureLeadsChanged: {
+                if (newPictureLeads)
+                    requestProbe();
             }
 
             // DMS's "Scrolling" fill mode slides an overflowing wallpaper per workspace. DMS
@@ -1109,24 +1328,12 @@ PluginComponent {
             // while niri's overview blurs the wallpaper) and restarts when the video changes. The
             // clock lives in a plugin global, so it survives plugin reloads; it costs nothing
             // but a few bindings when live video glass is off.
-            readonly property string sourcePath: {
-                const _deps = [SessionData.wallpaperPath, SessionData.monitorWallpapers, SessionData.isLightMode, SessionData.perMonitorWallpaper];
-                return SessionData.getMonitorWallpaper(screen?.name ?? "") || "";
-            }
             readonly property bool videoWall: VideoWallpaperService.isVideo(sourcePath)
-            readonly property bool dmsVideoPlays: videoWall && wallpaper !== "" && !IdleService.isShellLocked && !IdleService.monitorsOff && !(CompositorService.isNiri && SettingsData.blurWallpaperOnOverview && NiriService.inOverview) && !CompositorService.fullscreenToplevelOnScreen(screen)
-            // A light/dark switch on niri swaps the wallpaper without DMS's crossfade.
-            property bool _immediateChange: false
-            onSourcePathChanged: {
-                _immediateChange = CompositorService.isNiri && SessionData.isSwitchingMode;
-                // A cut for the previous wallpaper is no use any more.
-                if (stripCutter.running && stripCutter.forPath !== sourcePath) {
-                    stripCutter.aborted = true;
-                    stripCutter.running = false;
-                }
-                Qt.callLater(updateClock);
-                Qt.callLater(refreshStrip);
-            }
+            // The same conditions as DMS's WallpaperBackground (videoShouldPlay).
+            readonly property bool overviewBlurs: SettingsData.blurWallpaperOnOverview && (CompositorService.overviewActiveOnScreen ? CompositorService.overviewActiveOnScreen(screen) : CompositorService.isNiri && NiriService.inOverview)
+            readonly property bool videoPausedOnBattery: videoWall && (SettingsData.pauseVideoWallpaperOnBattery ?? false) && BatteryService.batteryAvailable && !BatteryService.isPluggedIn
+            readonly property bool dmsVideoPlays: videoWall && !IdleService.isShellLocked && !IdleService.monitorsOff && !overviewBlurs && !videoPausedOnBattery && !CompositorService.fullscreenToplevelOnScreen(screen)
+            onSourcePathChanged: Qt.callLater(updateClock)
             // Deferred, so the bindings above have all caught up.
             onDmsVideoPlaysChanged: Qt.callLater(updateClock)
             onScreenChanged: Qt.callLater(updateClock)
@@ -1138,7 +1345,8 @@ PluginComponent {
             // Clock: {src, base: ms played before `since`, since: when it last started running
             // (null while paused), start: when DMS first plays this video, screen: the output
             // object it plays on, checks: clock checks used (see beginClockCheck), lastCheck,
-            // verified: whether a check has ever confirmed it, wides: whole-video searches used}.
+            // verified: whether a check has ever confirmed it, wides: whole-video searches used,
+            // refunds: checks given back}.
             function updateClock() {
                 const svc = root.pluginService;
                 if (!svc || !screen)
@@ -1161,52 +1369,40 @@ PluginComponent {
                     // clock check in ClockCheck.qml then measures it). That guess is only right at
                     // shell start: when the plugin is first enabled later, the video may be anywhere,
                     // so when the first check finds nothing near the guess, the second searches the
-                    // whole video. One we saw DMS switch to plays after its ~1s crossfade from the
-                    // still frame, if any.
-                    const delay = !seen ? -450 : SessionData.wallpaperTransition === "none" || _immediateChange ? 0 : 1000;
+                    // whole video. One we saw DMS switch to starts about a fifth of a second later,
+                    // while its still frame fades in underneath (measured with DMS 2.2.1).
+                    const start = now + (seen ? 200 : -450);
                     c = {
                         "src": sourcePath,
                         "base": 0,
-                        "start": now + delay,
-                        "since": dmsVideoPlays ? now + delay : null,
+                        "start": start,
+                        "since": dmsVideoPlays ? start : null,
                         "screen": screen,
                         "checks": 0,
                         "lastCheck": 0,
                         "verified": false,
-                        "wides": 0
+                        "wides": 0,
+                        "refunds": 0
                     };
                 } else if (dmsVideoPlays && old.since === null) {
                     // The crossfade runs even while DMS is paused, so it may be over already.
                     // DMS's player doesn't pause and resume exactly with the clock, and drifts a little
                     // each time it loops: allow one more check on resuming, at most once a minute.
                     const recheck = now - (old.lastCheck ?? 0) > 60000;
-                    c = {
-                        "src": old.src,
-                        "base": old.base,
-                        "start": old.start,
+                    c = Object.assign({}, old, {
                         "since": Math.max(now, old.start),
                         "screen": screen,
-                        "checks": recheck ? Math.min(old.checks ?? 0, 1) : (old.checks ?? 0),
-                        "lastCheck": old.lastCheck ?? 0,
-                        "verified": old.verified ?? false,
-                        "wides": old.wides ?? 0
-                    };
+                        "checks": recheck ? Math.min(old.checks ?? 0, 1) : (old.checks ?? 0)
+                    });
                 } else if (!dmsVideoPlays && old.since !== null) {
-                    c = {
-                        "src": old.src,
+                    c = Object.assign({}, old, {
                         "base": old.base + Math.max(0, now - old.since),
-                        "start": old.start,
                         "since": null,
-                        "screen": screen,
-                        "checks": old.checks ?? 0,
-                        "lastCheck": old.lastCheck ?? 0,
-                        "verified": old.verified ?? false,
-                        "wides": old.wides ?? 0
-                    };
+                        "screen": screen
+                    });
                 } else {
                     return;
                 }
-                _immediateChange = false;
                 svc.setGlobalVar(root.pluginId, clockKey(), c);
             }
 
@@ -1225,299 +1421,42 @@ PluginComponent {
                 return d > 0 ? pos % d : pos;
             }
 
-            // The glass only needs the strip of the video behind the bar, so instead of playing the
-            // whole video a second time, ffmpeg cuts that strip out once (cropped, at the chosen frame
-            // rate, about one pixel per screen pixel) into a folder of small JPEG frames in ~/.cache, whose
-            // frames are then shown in step with the clock. Until it's ready, or without ffmpeg, the
-            // glass keeps the still frame.
+            // VideoStrip.qml prepares the clip to show; it only exists while it's needed. It has a
+            // folder of its own because Qt lists a folder once: a file that an update adds next to
+            // this one can't be loaded until DMS restarts, but a new folder can.
             readonly property bool liveWanted: root.liveVideo && videoWall
-            onLiveWantedChanged: Qt.callLater(refreshStrip)
-            // {path, mtime, w, h, ms, fps, rate, colorSpace} of the current video, from ffprobe; `rate`
-            // is `fps` as ffprobe wrote it (like 24000/1001), to hand back to ffmpeg exactly.
-            property var videoInfo: null
-            // Longer videos keep the still frame: their clip would be far too big.
-            readonly property int liveMaxMs: 10 * 60 * 1000
-            // The clip being played, its source video and where it goes on the output.
-            property string stripFile: ""
-            property real stripFps: 24
-            property int stripFrames: 0
-            property var stripSig: null
-            property string stripFor: ""
-            property rect stripRect: Qt.rect(0, 0, 0, 0)
-            property string stripKey: ""
-            readonly property bool stripReady: stripFile !== "" && stripFor === sourcePath
-            readonly property string cacheDir: (Quickshell.env("XDG_CACHE_HOME") || Quickshell.env("HOME") + "/.cache") + "/dms-liquid-glass-bar"
+            readonly property var videoInfo: videoStrip.item?.info ?? null
+            readonly property var clip: videoStrip.item?.ready ? videoStrip.item.clip : null
+            Loader {
+                id: videoStrip
+                active: win.liveWanted
+                source: Qt.resolvedUrl("video/VideoStrip.qml") + "?v=1"
+                onLoaded: {
+                    item.win = win;
+                    item.host = root;
+                }
+            }
 
-            function refreshStrip() {
+            readonly property string liveState: {
                 if (!liveWanted)
-                    return;
-                if (stripFor !== sourcePath) {
-                    stripFile = "";
-                    stripKey = "";
-                }
-                if (videoInfo?.path !== sourcePath && !videoProbe.running) {
-                    videoProbe.path = sourcePath;
-                    videoProbe.running = true;
-                }
+                    return "";
+                // Its file is there but can't be loaded: left over from an update (see videoStrip).
+                if (videoStrip.status === Loader.Error)
+                    return "restart";
+                if (clip)
+                    return livePlaying ? "playing" : "paused";
+                return videoStrip.item?.problem || (videoPausedOnBattery ? "paused" : "preparing");
             }
-
-            Process {
-                id: videoProbe
-                property string path: ""
-                // The first line is the file's mtime, then key=value lines from ffprobe.
-                command: ["sh", "-c", 'command -v ffprobe >/dev/null || exit 127; stat -c %Y -- "$1" && ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,avg_frame_rate,color_space:format=duration -of default=noprint_wrappers=1 -- "$1"', "sh", path]
-                stdout: StdioCollector {
-                    id: videoProbeOut
-                }
-                onExited: code => {
-                    const lines = videoProbeOut.text.trim().split("\n");
-                    // The first value of each key: ffprobe picks the order, and may add more lines.
-                    const kv = {};
-                    for (const line of lines.slice(1)) {
-                        const i = line.indexOf("=");
-                        const k = line.slice(0, i).trim();
-                        if (i > 0 && !(k in kv))
-                            kv[k] = line.slice(i + 1).trim();
-                    }
-                    // Only a plain fraction goes back to ffmpeg as the clip's frame rate.
-                    const rate = s => {
-                        const m = /^([1-9][0-9]{0,9})\/([1-9][0-9]{0,9})$/.exec(s ?? "");
-                        const v = m ? Number(m[1]) / Number(m[2]) : 0;
-                        return v > 0 && v <= 240 ? {
-                            "fps": v,
-                            "rate": m[0]
-                        } : null;
-                    };
-                    // The average frame rate: r_frame_rate can be a timebase like 1000/1.
-                    const r = rate(kv.avg_frame_rate) ?? rate(kv.r_frame_rate);
-                    const ms = Math.round(Number(kv.duration) * 1000);
-                    const info = {
-                        "path": path,
-                        "mtime": lines[0],
-                        "w": Number(kv.width),
-                        "h": Number(kv.height),
-                        "fps": r ? r.fps : 0,
-                        "rate": r ? r.rate : "",
-                        "ms": ms > 0 ? ms : 0,
-                        "colorSpace": kv.color_space ?? ""
-                    };
-                    if (path !== win.sourcePath) {
-                        Qt.callLater(win.refreshStrip); // the wallpaper changed while probing
-                    } else if (code !== 0 || !(info.w > 0 && info.h > 0)) {
-                        console.info("liquidGlassBar: can't read the video wallpaper (is ffmpeg installed?); the glass keeps the still frame");
-                    } else {
-                        if (info.ms > win.liveMaxMs)
-                            console.info("liquidGlassBar: the video wallpaper is longer than 10 minutes, too long for the live video glass; the glass keeps the still frame");
-                        win.videoInfo = info;
-                    }
-                }
-            }
-
-            // The strip to cut: the frost/lens sampling area around the window, in video pixels,
-            // laid out like DMS's video (crop, fit or stretch), snapped to 16 pixels so small
-            // geometry changes don't need a new clip.
-            readonly property var stripSpec: {
-                const v = videoInfo;
-                // Nothing to cut before the bar has been seen at rest: the fingerprint needs it.
-                if (!liveWanted || !v || v.path !== sourcePath || v.ms > liveMaxMs || !lastShown || screenW <= 0 || screenH <= 0)
-                    return null;
-                const a = blurArea;
-                const mode = SessionData.getMonitorWallpaperFillMode(screen?.name ?? "");
-                let kx = screenW / v.w, ky = screenH / v.h; // output px per video px
-                if (mode === "Fit" || mode === "PreserveAspectFit")
-                    kx = ky = Math.min(kx, ky);
-                else if (mode !== "Stretch")
-                    kx = ky = Math.max(kx, ky);
-                const ox = (screenW - v.w * kx) / 2, oy = (screenH - v.h * ky) / 2;
-                const q = 16;
-                const x0 = Math.max(0, Math.floor((a.x - ox) / kx / q) * q), y0 = Math.max(0, Math.floor((a.y - oy) / ky / q) * q);
-                const x1 = Math.min(v.w, Math.ceil((a.x + a.width - ox) / kx / q) * q), y1 = Math.min(v.h, Math.ceil((a.y + a.height - oy) / ky / q) * q);
-                const cw = Math.floor((x1 - x0) / 2) * 2, chh = Math.floor((y1 - y0) / 2) * 2;
-                if (cw < 16 || chh < 16)
-                    return null;
-                const scale = Math.min(1, kx * pxRatio, ky * pxRatio);
-                const ow = Math.max(16, Math.round(cw * scale / 2) * 2), oh = Math.max(16, Math.round(chh * scale / 2) * 2);
-                // Always an fps filter: without one, ffmpeg writes frames at the stream's nominal rate,
-                // repeating frames of a variable-rate video. At the video's own rate it gets the
-                // exact fraction from ffprobe, so it and the player agree. It comes before the
-                // scale, so frames that are dropped are never scaled.
-                const ownFps = v.fps > 0 && v.fps <= root.liveFps;
-                const fps = ownFps ? v.fps : root.liveFps;
-                const crop = "crop=" + cw + ":" + chh + ":" + x0 + ":" + y0;
-                // JPEG decoders assume BT.601 colours, while HD video is usually BT.709. Untagged
-                // video gets the matrix Qt's player would assume for it.
-                const tagged = v.colorSpace !== "" && v.colorSpace !== "unknown";
-                const matrix = (tagged ? "" : ":in_color_matrix=" + (v.h > 576 ? "bt709" : "bt601")) + ":out_color_matrix=bt601";
-                const clip = "fps=" + (ownFps ? v.rate : fps) + ",scale=" + ow + ":" + oh + matrix;
-                // A tiny greyscale fingerprint of every video frame (at most 30 a second) in the gap
-                // between the bar and the screen edge, to find which frame DMS shows. Along the bar
-                // the gap is snapped to 16 video pixels too, so the clip key stays put.
-                const band = gapBand();
-                let sig = null;
-                if (band && v.fps > 0) {
-                    const along = !barVertical;
-                    let bx0 = Math.max(0, Math.ceil((band.x - ox) / kx) - x0), by0 = Math.max(0, Math.ceil((band.y - oy) / ky) - y0);
-                    let bx1 = Math.min(cw, Math.floor((band.x + band.width - ox) / kx) - x0), by1 = Math.min(chh, Math.floor((band.y + band.height - oy) / ky) - y0);
-                    if (along) {
-                        bx0 = Math.ceil(bx0 / q) * q;
-                        bx1 = Math.floor(bx1 / q) * q;
-                    } else {
-                        by0 = Math.ceil(by0 / q) * q;
-                        by1 = Math.floor(by1 / q) * q;
-                    }
-                    if ((along ? bx1 - bx0 : by1 - by0) >= 96 && (along ? by1 - by0 : bx1 - bx0) >= 2) {
-                        const sw = along ? 96 : 2, sh = along ? 2 : 96;
-                        const sigOwn = v.fps <= 30;
-                        const sigFps = sigOwn ? v.fps : 30;
-                        sig = {
-                            "filter": "fps=" + (sigOwn ? v.rate : 30) + ",format=gray,crop=" + (bx1 - bx0) + ":" + (by1 - by0) + ":" + bx0 + ":" + by0 + ",scale=" + sw + ":" + sh + ":flags=area",
-                            "w": sw,
-                            "h": sh,
-                            "fps": sigFps,
-                            // A fingerprint shows the video frame nearest its own start time.
-                            "phase": 0.5 * sigFps / v.fps,
-                            "rect": Qt.rect(ox + (x0 + bx0) * kx, oy + (y0 + by0) * ky, (bx1 - bx0) * kx, (by1 - by0) * ky)
-                        };
-                    }
-                }
-                const filter = sig ? "[0:v]" + crop + ",split[a][b];[a]" + clip + "[clip];[b]" + sig.filter + "[sig]" : "[0:v]" + crop + "," + clip + "[clip]";
-                return {
-                    "key": Qt.md5(JSON.stringify([v.path, v.mtime, filter, 6])),
-                    "filter": filter,
-                    "fps": fps,
-                    "rect": Qt.rect(ox + x0 * kx, oy + y0 * ky, cw * kx, chh * ky),
-                    "sig": sig
-                };
-            }
-            onStripSpecChanged: stripDebounce.restart()
-            Timer {
-                id: stripDebounce
-                interval: 1500
-                onTriggered: win.cutStrip()
-            }
-
-            function cutStrip() {
-                const spec = stripSpec;
-                if (!spec || spec.key === stripKey)
-                    return;
-                if (stripCutter.running) {
-                    stripCutter.pending = true; // cut again once this one is done
-                    return;
-                }
-                stripCutter.spec = spec;
-                stripCutter.forPath = sourcePath;
-                stripCutter.keep = Object.values(root.clipsInUse).filter(f => f);
-                stripCutter.aborted = false;
-                stripCutter.running = true;
-            }
-
-            Process {
-                id: stripCutter
-                property var spec: null
-                property string forPath: ""
-                property bool pending: false
-                // Stopped on purpose (the wallpaper changed): not a failure.
-                property bool aborted: false
-                // Clips the glass windows are using, never pruned.
-                property var keep: []
-                readonly property string out: spec ? win.cacheDir + "/" + spec.key : ""
-                // Backstops for a clip that grows too big (unknown duration, a very large strip):
-                // the cut stops past this size (KiB, exit 3) or when the disk gets this full (KiB
-                // left, exit 4).
-                readonly property int maxClipKb: 1024 * 1024
-                readonly property int minFreeKb: 512 * 1024
-                // One JPEG per frame, so any frame can be shown directly and decodes in well under
-                // a millisecond. Reuses a clip already cut, keeps the cache under about 200 MB
-                // (least recently used clips go first, never one in use), and prints the number
-                // of frames. ffmpeg stops with this script, even if it is killed outright.
-                readonly property string script: [
-                    'out=$1 src=$2 fc=$3 n=$4 maxk=$5 minfree=$6 dir=${1%/*}',
-                    'shift 6',
-                    'mkdir -p "$dir" || exit 1',
-                    'find "$dir" -maxdepth 1 -name "*.part" -mmin +10 -exec rm -rf {} + 2>/dev/null',
-                    'if [ ! -d "$out" ]; then',
-                    '    command -v ffmpeg >/dev/null || exit 127',
-                    '    tmp="$out.$$.part"',
-                    '    trap \'rm -rf "$tmp"\' EXIT',
-                    '    trap \'exit 1\' TERM INT HUP',
-                    '    mkdir "$tmp" || exit 1',
-                    '    if [ -n "$n" ]; then',
-                    '        nice -n 10 ffmpeg -nostdin -v error -y -i "$src" -filter_complex "$fc" -map "[clip]" -an -sn -dn -q:v 3 "$tmp/%04d.jpg" -map "[sig]" -f rawvideo "$tmp/sig.raw" &',
-                    '    else',
-                    '        nice -n 10 ffmpeg -nostdin -v error -y -i "$src" -filter_complex "$fc" -map "[clip]" -an -sn -dn -q:v 3 "$tmp/%04d.jpg" &',
-                    '    fi',
-                    '    pid=$!',
-                    '    trap \'kill $pid 2>/dev/null; wait $pid; exit 1\' TERM INT HUP',
-                    // Once a second: stop ffmpeg and clean up if this script is gone, or stop it
-                    // (leaving the reason in $tmp/stop) if the clip or the disk is getting too full.
-                    '    (while kill -0 $pid 2>/dev/null; do',
-                    '        kill -0 $$ 2>/dev/null || { kill $pid; sleep 1; rm -rf "$tmp"; break; }',
-                    '        why=',
-                    '        [ "$(du -sk "$tmp" | cut -f1)" -gt "$maxk" ] && why=3',
-                    '        [ "$(df -Pk "$dir" | { read -r l; read -r a b c d l; echo "$d"; })" -lt "$minfree" ] && why=4',
-                    '        [ -n "$why" ] && { echo $why > "$tmp/stop"; kill $pid; break; }',
-                    '        sleep 1',
-                    '    done) >/dev/null 2>&1 &',
-                    '    wait $pid',
-                    '    st=$?',
-                    '    [ -f "$tmp/stop" ] && { read -r st < "$tmp/stop"; exit "${st:-1}"; }',
-                    '    [ "$st" -eq 0 ] || exit 1',
-                    '    if [ -n "$n" ]; then',
-                    '        od -An -v -tu1 -w"$n" "$tmp/sig.raw" > "$tmp/sig.txt" && rm -f "$tmp/sig.raw" || exit 1',
-                    '    fi',
-                    '    mv -T "$tmp" "$out" 2>/dev/null || rm -rf "$tmp"',
-                    'fi',
-                    '[ -d "$out" ] || exit 1',
-                    'touch -c "$out" "$@"',
-                    'total=0',
-                    'ls -1td "$dir"/*/ | grep -v "\\.part/$" | while IFS= read -r f; do',
-                    '    f=${f%/}',
-                    '    total=$((total + $(du -sk -- "$f" | cut -f1)))',
-                    '    [ "$total" -gt 204800 ] || continue',
-                    '    keep=',
-                    '    for k in "$out" "$@"; do [ "$f" = "$k" ] && keep=1; done',
-                    '    [ -n "$keep" ] || rm -rf -- "$f"',
-                    'done',
-                    'ls "$out" | grep -c "\\.jpg$"'
-                ].join("\n")
-                command: ["sh", "-c", script, "sh", out, forPath, spec?.filter ?? "", spec?.sig ? String(spec.sig.w * spec.sig.h) : "", String(maxClipKb), String(minFreeKb)].concat(keep)
-                stdout: StdioCollector {
-                    id: stripCutterOut
-                }
-                onExited: code => {
-                    const count = parseInt(stripCutterOut.text);
-                    if (aborted) {
-                        aborted = false;
-                    } else if (code === 0 && count > 0 && forPath === win.sourcePath) {
-                        win.stripFile = out;
-                        win.stripFrames = count;
-                        win.stripSig = spec.sig;
-                        win.stripFps = spec.fps;
-                        win.stripFor = forPath;
-                        win.stripRect = spec.rect;
-                        win.stripKey = spec.key;
-                    } else if (forPath !== win.sourcePath) {
-                        Qt.callLater(win.refreshStrip); // the wallpaper changed while cutting
-                    } else {
-                        if (code === 3)
-                            console.info("liquidGlassBar: the live video glass would take more than", Math.round(maxClipKb / 1024), "MB of disk; the glass keeps the still frame");
-                        else if (code === 4)
-                            console.info("liquidGlassBar: the disk is nearly full, so the live video glass stopped preparing; the glass keeps the still frame");
-                        else
-                            console.info("liquidGlassBar: couldn't prepare the live video glass (is ffmpeg installed?); the glass keeps the still frame");
-                        win.stripKey = spec.key; // don't retry this one until something changes
-                    }
-                    if (pending) {
-                        pending = false;
-                        Qt.callLater(win.cutStrip);
-                    }
-                }
-            }
-            onStripFileChanged: root.clipsInUse[modelData] = stripFile
+            onLiveStateChanged: root.setLiveState(screen?.name ?? "", liveState)
 
             // The player only exists while it plays, and for a short while after DMS pauses or the
-            // bar hides, so a quick overview or unlock doesn't reload it.
+            // bar hides, so a quick overview or unlock doesn't reload it. On battery DMS leaves the
+            // paused frame on screen, so the glass keeps its frame as well (if it ever played).
             readonly property bool livePlaying: dmsVideoPlays && shown
+            readonly property bool liveHeld: {
+                const _dep = root.pluginService?.globalVars;
+                return videoPausedOnBattery && (currentClock()?.base ?? 0) > 0;
+            }
             onLivePlayingChanged: {
                 if (livePlaying)
                     liveGrace.stop();
@@ -1565,7 +1504,7 @@ PluginComponent {
                 const c = currentClock();
                 return c !== null && c.since !== null && (c.checks ?? 0) < 2;
             }
-            readonly property bool canCheck: livePlaying && stripReady && stripSig !== null
+            readonly property bool canCheck: livePlaying && !!clip?.sig
             readonly property bool wantCheck: canCheck && clockUnchecked
 
             function setClock(c) {
@@ -1612,6 +1551,19 @@ PluginComponent {
                     delete root.checkOwners[t.screen];
             }
 
+            // Gives a check back that was cut short because the bar hid or DMS paused, so a bar that
+            // hides by itself still gets its clock checked. A few times per clock at most.
+            function refundClockCheck(t) {
+                const c = currentClock();
+                if (!c || c.src !== t.src || c.start !== t.start || (c.refunds ?? 0) >= 5)
+                    return;
+                setClock(Object.assign({}, c, {
+                    "checks": Math.max(0, c.checks - 1),
+                    "wides": Math.max(0, (c.wides ?? 0) - (t.wide ? 1 : 0)),
+                    "refunds": (c.refunds ?? 0) + 1
+                }));
+            }
+
             // Where the clock was at time `t` (ms since the epoch), or null.
             function clockPositionAt(t) {
                 const c = currentClock();
@@ -1640,74 +1592,115 @@ PluginComponent {
                 width: win.screenW
                 height: win.screenH
 
-                Rectangle {
+                // The wallpaper as it is now (or will be, once the old one has faded): what the
+                // text colour is measured on.
+                Item {
+                    id: picture
                     anchors.fill: parent
-                    color: win.wallpaperIsColor ? win.wallpaper : SettingsData.effectiveWallpaperBackgroundColor
-                }
 
-                Image {
-                    id: wallImg
-                    // In Scrolling mode, the whole image placed like DMS does it (wallScroll). The
-                    // fill mode stays put so the decoded size doesn't change, and the image keeps its
-                    // own size and is stretched by a transform, because a crop into a box of almost
-                    // its shape trims a whole texel off one side.
-                    x: win.wallScroll ? win.wallScroll.x : 0
-                    y: win.wallScroll ? win.wallScroll.y : 0
-                    width: win.wallScroll ? implicitWidth : parent.width
-                    height: win.wallScroll ? implicitHeight : parent.height
-                    transform: win.wallScroll ? [wallStretch] : []
-                    source: win.wallpaperUrl
-                    asynchronous: true
-                    retainWhileLoading: true
-                    smooth: true
-                    mipmap: true
-                    cache: true
-                    sourceSize: Qt.size(Math.min(Math.round(win.screenW * win.pxRatio), 8192), Math.min(Math.round(win.screenH * win.pxRatio), 8192))
-                    fillMode: Theme.getFillMode(SessionData.getMonitorWallpaperFillMode(win.screen?.name ?? ""))
-                    onFillModeChanged: win.requestProbe()
+                    Rectangle {
+                        anchors.fill: parent
+                        color: win.wallpaperIsColor ? win.wallpaper : SettingsData.effectiveWallpaperBackgroundColor
+                    }
 
-                    Scale {
-                        id: wallStretch
-                        xScale: win.wallScroll ? win.wallScroll.w / wallImg.implicitWidth : 1
-                        yScale: win.wallScroll ? win.wallScroll.h / wallImg.implicitHeight : 1
+                    Image {
+                        id: wallImg
+                        // In Scrolling mode, the whole image placed like DMS does it (wallScroll). The
+                        // fill mode stays put so the decoded size doesn't change, and the image keeps its
+                        // own size and is stretched by a transform, because a crop into a box of almost
+                        // its shape trims a whole texel off one side.
+                        x: win.wallScroll ? win.wallScroll.x : 0
+                        y: win.wallScroll ? win.wallScroll.y : 0
+                        width: win.wallScroll ? implicitWidth : parent.width
+                        height: win.wallScroll ? implicitHeight : parent.height
+                        transform: win.wallScroll ? [wallStretch] : []
+                        source: win.pictureUrl
+                        asynchronous: true
+                        retainWhileLoading: true
+                        smooth: true
+                        mipmap: true
+                        cache: true
+                        sourceSize: Qt.size(Math.min(Math.round(win.screenW * win.pxRatio), 8192), Math.min(Math.round(win.screenH * win.pxRatio), 8192))
+                        fillMode: Theme.getFillMode(SessionData.getMonitorWallpaperFillMode(win.screen?.name ?? ""))
+                        onFillModeChanged: win.requestProbe()
+                        onStatusChanged: {
+                            if (status === Image.Ready)
+                                win.pictureLoaded();
+                            else if (status === Image.Error)
+                                win.endFade();
+                        }
+
+                        Scale {
+                            id: wallStretch
+                            xScale: win.wallScroll ? win.wallScroll.w / wallImg.implicitWidth : 1
+                            yScale: win.wallScroll ? win.wallScroll.h / wallImg.implicitHeight : 1
+                        }
+                    }
+
+                    // The clip of the strip behind the bar, over the still frame.
+                    Loader {
+                        id: liveVideo
+                        readonly property rect area: win.clip?.rect ?? Qt.rect(0, 0, 0, 0)
+                        x: area.x
+                        y: area.y
+                        width: area.width
+                        height: area.height
+                        active: win.clip !== null && (win.livePlaying || liveGrace.running || win.liveHeld)
+                        // Qt caches components by URL for the life of the shell; bump ?v= after editing the file.
+                        source: Qt.resolvedUrl("LiveVideoLayer.qml") + "?v=17"
+                        onLoaded: item.clock = win
+
+                        Binding {
+                            target: liveVideo.item
+                            when: liveVideo.item !== null
+                            property: "folder"
+                            value: win.clip?.file ?? ""
+                        }
+                        Binding {
+                            target: liveVideo.item
+                            when: liveVideo.item !== null
+                            property: "frameCount"
+                            value: win.clip?.frames ?? 0
+                        }
+                        Binding {
+                            target: liveVideo.item
+                            when: liveVideo.item !== null
+                            property: "play"
+                            value: win.livePlaying
+                        }
+                        Binding {
+                            target: liveVideo.item
+                            when: liveVideo.item !== null
+                            property: "fps"
+                            value: win.clip?.fps ?? 24
+                        }
                     }
                 }
 
-                // The clip of the strip behind the bar, over the still frame.
-                Loader {
-                    id: liveVideo
-                    x: win.stripRect.x
-                    y: win.stripRect.y
-                    width: win.stripRect.width
-                    height: win.stripRect.height
-                    active: win.liveWanted && win.stripReady && (win.livePlaying || liveGrace.running)
-                    // Qt caches components by URL for the life of the shell; bump ?v= after editing the file.
-                    source: Qt.resolvedUrl("LiveVideoLayer.qml") + "?v=16"
-                    onLoaded: item.clock = win
+                // The previous wallpaper, while it fades away.
+                Item {
+                    anchors.fill: parent
+                    visible: win.oldAmount > 0
+                    opacity: win.oldAmount
+                    // The picture and the colour beside it have to fade as one.
+                    layer.enabled: visible && wallImg.fillMode !== Image.PreserveAspectCrop && wallImg.fillMode !== Image.Stretch
 
-                    Binding {
-                        target: liveVideo.item
-                        when: liveVideo.item !== null
-                        property: "folder"
-                        value: win.stripFile
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: parent.layer.enabled
+                        color: SettingsData.effectiveWallpaperBackgroundColor
                     }
-                    Binding {
-                        target: liveVideo.item
-                        when: liveVideo.item !== null
-                        property: "frameCount"
-                        value: win.stripFrames
-                    }
-                    Binding {
-                        target: liveVideo.item
-                        when: liveVideo.item !== null
-                        property: "play"
-                        value: win.livePlaying
-                    }
-                    Binding {
-                        target: liveVideo.item
-                        when: liveVideo.item !== null
-                        property: "fps"
-                        value: win.stripFps
+
+                    // Everything that goes into Qt's cache key has to match wallImg.
+                    Image {
+                        id: wallOld
+                        anchors.fill: parent
+                        asynchronous: true
+                        smooth: true
+                        mipmap: true
+                        cache: true
+                        sourceSize: wallImg.sourceSize
+                        fillMode: wallImg.fillMode
                     }
                 }
             }
@@ -1715,21 +1708,21 @@ PluginComponent {
             // Lives as long as the live video layer; does nothing between checks.
             Loader {
                 id: clockCheck
-                active: liveVideo.item !== null && win.stripSig !== null
-                source: Qt.resolvedUrl("ClockCheck.qml") + "?v=8"
+                active: liveVideo.item !== null && !!win.clip?.sig
+                source: Qt.resolvedUrl("ClockCheck.qml") + "?v=9"
                 onLoaded: item.clock = win
 
                 Binding {
                     target: clockCheck.item
                     when: clockCheck.item !== null
                     property: "folder"
-                    value: win.stripFile
+                    value: win.clip?.file ?? ""
                 }
                 Binding {
                     target: clockCheck.item
                     when: clockCheck.item !== null
                     property: "sig"
-                    value: win.stripSig
+                    value: win.clip?.sig ?? null
                 }
                 Binding {
                     target: clockCheck.item
@@ -1745,10 +1738,14 @@ PluginComponent {
                 }
             }
 
-            // Output-clamped area around the window, in logical output coordinates.
+            // Output-clamped area around the window, in logical output coordinates. On the side with
+            // room for the shadow that room counts: the glass itself never reaches into it.
             function areaAround(margin) {
-                const x0 = Math.max(0, winX - margin), y0 = Math.max(0, winY - margin);
-                const x1 = Math.min(screenW, winX + width + margin), y1 = Math.min(screenH, winY + height + margin);
+                const free = Math.max(0, margin - shadowRoom);
+                const l = padX > 0 ? free : margin, t = padY > 0 ? free : margin;
+                const r = barVertical && padX === 0 ? free : margin, b = !barVertical && padY === 0 ? free : margin;
+                const x0 = Math.max(0, winX - l), y0 = Math.max(0, winY - t);
+                const x1 = Math.min(screenW, winX + width + r), y1 = Math.min(screenH, winY + height + b);
                 return Qt.rect(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0));
             }
 
@@ -1756,6 +1753,7 @@ PluginComponent {
             readonly property rect sharpArea: areaAround(24)
             // Wider, downscaled copy for the frost blur.
             readonly property rect blurArea: areaAround(40)
+            readonly property size blurSize: Qt.size(Math.max(1, Math.round(blurArea.width / 3)), Math.max(1, Math.round(blurArea.height / 3)))
 
             ShaderEffectSource {
                 id: sharpSrc
@@ -1769,13 +1767,35 @@ PluginComponent {
             }
 
             ShaderEffectSource {
-                id: blurSrc
+                id: smallSrc
                 sourceItem: wallRoot
                 hideSource: true
                 live: true
                 smooth: true
                 sourceRect: win.blurArea
-                textureSize: Qt.size(Math.max(1, Math.round(win.blurArea.width / 3)), Math.max(1, Math.round(win.blurArea.height / 3)))
+                textureSize: win.blurSize
+                visible: false
+            }
+
+            // The blur is a pass of its own, so it only runs when the picture changes.
+            ShaderEffect {
+                id: blurPass
+                width: win.blurSize.width
+                height: win.blurSize.height
+                blending: false
+                property var source: smallSrc
+                readonly property real px: 3 + 12 * root.frost
+                property vector2d radius: Qt.vector2d(px / win.blurArea.width, px / win.blurArea.height)
+                fragmentShader: Qt.resolvedUrl("shaders/blur.frag.qsb") + "?v=1"
+            }
+
+            ShaderEffectSource {
+                id: blurSrc
+                sourceItem: blurPass
+                hideSource: true
+                live: true
+                smooth: true
+                textureSize: win.blurSize
                 visible: false
             }
 
@@ -1803,7 +1823,6 @@ PluginComponent {
                 property real depth: root.refraction * bevel * 0.8
                 property real lensSign: root.lensMode === "wrap" ? -1 : 1
                 property real frost: Math.min(1, root.frost * 1.5)
-                property real blurRadius: 3 + 12 * root.frost
                 property real saturation: root.saturation
                 property real dispersion: root.dispersion * 0.4
                 property real highlight: root.rimHighlight
@@ -1817,26 +1836,38 @@ PluginComponent {
                 property real appear: win.appear
 
                 // Qt caches shaders by URL for the life of the shell; bump ?v= after recompiling the .qsb.
-                fragmentShader: Qt.resolvedUrl("shaders/liquid_glass.frag.qsb") + "?v=13"
+                fragmentShader: Qt.resolvedUrl("shaders/liquid_glass.frag.qsb") + "?v=14"
             }
         }
     }
 
-    // `dms ipc call liquidGlass set frost 40`, `dms ipc call liquidGlass get`
+    // `dms ipc call liquidGlass set frost 40` (or `default`), `... get`, `... status`
     IpcHandler {
         target: "liquidGlass"
 
         function set(key: string, value: string): string {
             if (!root.pluginService)
                 return "ERROR: no plugin service";
-            const n = Number(value);
-            const v = value === "true" ? true : value === "false" ? false : value !== "" && !isNaN(n) ? n : value;
+            const spec = root.settingSpecs[key];
+            if (!spec)
+                return "ERROR: no setting " + key + ". Settings: " + Object.keys(root.settingSpecs).join(", ");
+            const v = value === "default" ? spec.def : root.checkedSetting(key, value);
+            if (v === undefined)
+                return "ERROR: " + key + " can be " + (spec.values ? spec.values.join(", ") : spec.min + " to " + spec.max) + ", or default";
             root.pluginService.savePluginData(root.pluginId, key, v);
             return "OK";
         }
 
         function get(): string {
-            return JSON.stringify(root.pluginData);
+            const all = Object.assign({}, root.pluginData);
+            for (const key in root.settingSpecs)
+                all[key] = root.setting(key);
+            return JSON.stringify(all);
+        }
+
+        // What live video glass is doing, per output.
+        function status(): string {
+            return JSON.stringify(root.liveStates);
         }
     }
 

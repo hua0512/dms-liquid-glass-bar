@@ -20,6 +20,7 @@ layout(std140, binding = 0) uniform buf {
     vec4 dstFill;
     float tolerance; // RGB distance still counted as "on the palette"
     float fillAlpha; // opacity of the pill fill behind widgets
+    float amount;    // 0..1 how far the colours have changed over
 } ubuf;
 
 layout(binding = 1) uniform sampler2D source;
@@ -32,12 +33,7 @@ float segDist(vec3 c, vec3 a, vec3 b, out float t) {
     return length(c - (a + ab * t));
 }
 
-void main() {
-    vec4 px = texture(source, qt_TexCoord0);
-    if (px.a <= 0.002) {
-        fragColor = px * ubuf.qt_Opacity;
-        return;
-    }
+vec4 recolour(vec4 px) {
     vec3 c = px.rgb / px.a;
 
     // A widget pixel is either a foreground colour over nothing (on its own colour, any alpha)
@@ -66,8 +62,9 @@ void main() {
     float w = 1.0 - smoothstep(tol * 0.6, tol, best);
     // Not on the palette: glyphs of a light source colour may still be text or icons, because the
     // rasteriser may use sub-pixel (per-channel) coverage or a gamma-adjusted alpha, either of
-    // which takes the un-premultiplied colour off the palette. For a light colour the coverage can be read back per channel instead (over
-    // nothing, or over the pill fill), and the glyph redrawn in the target colour.
+    // which takes the un-premultiplied colour off the palette. For a light colour the coverage can
+    // be read back per channel instead (over nothing, or over the pill fill), and the glyph redrawn
+    // in the target colour.
     if (w < 0.5) {
         for (int i = 0; i < 2; i++) {
             vec3 S = i == 0 ? ubuf.srcText.rgb : ubuf.srcVariant.rgb;
@@ -79,8 +76,7 @@ void main() {
                 vec3 dev = c - S;
                 float tintDev = length(dev - vec3((dev.r + dev.g + dev.b) / 3.0));
                 if (px.a < 0.995 && distance(c, S) < 0.15 && tintDev > 0.02) {
-                    fragColor = vec4(D * px.a, px.a) * ubuf.qt_Opacity;
-                    return;
+                    return vec4(D * px.a, px.a);
                 }
                 continue;
             }
@@ -102,12 +98,18 @@ void main() {
                 vec4 o = vec4(D * cov, cov);
                 if (overFill)
                     o += vec4(ubuf.dstFill.rgb, 1.0) * ubuf.fillAlpha * (1.0 - cov);
-                fragColor = o * ubuf.qt_Opacity;
-                return;
+                return o;
             }
         }
     }
 
     vec3 outc = mix(c, mapped, w);
-    fragColor = vec4(outc * px.a, px.a) * ubuf.qt_Opacity;
+    return vec4(outc * px.a, px.a);
+}
+
+void main() {
+    vec4 px = texture(source, qt_TexCoord0);
+    if (px.a > 0.002)
+        px = mix(px, recolour(px), ubuf.amount);
+    fragColor = px * ubuf.qt_Opacity;
 }

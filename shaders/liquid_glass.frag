@@ -23,7 +23,6 @@ layout(std140, binding = 0) uniform buf {
     float depth;       // inward view offset at the very edge (px)
     float lensSign;    // 1 = physical (rim magnifies inward), -1 = rim pulls in what lies outside
     float frost;       // 0..1 blend towards the blurred texture
-    float blurRadius;  // px
     float saturation;  // 1 = unchanged
     float dispersion;  // relative spread of the offset between colour channels
     float highlight;   // 0..1
@@ -38,7 +37,7 @@ layout(std140, binding = 0) uniform buf {
 } ubuf;
 
 layout(binding = 1) uniform sampler2D sharpTex; // wallpaper under and around the window, 1:1
-layout(binding = 2) uniform sampler2D blurTex;  // wider area, downscaled
+layout(binding = 2) uniform sampler2D blurTex;  // wider area, downscaled and blurred (blur.frag)
 
 float sdBody(vec2 p) {
     vec2 b = ubuf.body.zw * 0.5;
@@ -77,37 +76,9 @@ vec3 sharpAt(vec2 p) {
     return texture(sharpTex, (p - ubuf.sharpRect.xy) / ubuf.sharpRect.zw).rgb;
 }
 
-// Gaussian-weighted Vogel disk over the downscaled texture.
-// Same 24 taps, with constant offsets and weights evaluated ahead of time.
-vec3 blurAt(vec2 p, float radius) {
-    vec2 uv = (p - ubuf.blurRect.xy) / ubuf.blurRect.zw;
-    vec2 k = vec2(radius) / ubuf.blurRect.zw;
-    vec3 acc = vec3(0.0);
-    acc += texture(blurTex, uv + vec2(0.144337567, 0.000000000) * k).rgb * 0.949249759;
-    acc += texture(blurTex, uv + vec2(-0.184342220, 0.168872574) * k).rgb * 0.855345327;
-    acc += texture(blurTex, uv + vec2(0.028216531, -0.321512821) * k).rgb * 0.770730381;
-    acc += texture(blurTex, uv + vec2(0.232351428, 0.303061293) * k).rgb * 0.694485960;
-    acc += texture(blurTex, uv + vec2(-0.426393447, -0.075422997) * k).rgb * 0.625784010;
-    acc += texture(blurTex, uv + vec2(0.403917096, -0.256938993) * k).rgb * 0.563878393;
-    acc += texture(blurTex, uv + vec2(-0.135102365, 0.502574059) * k).rgb * 0.508096782;
-    acc += texture(blurTex, uv + vec2(-0.257654859, -0.496098754) * k).rgb * 0.457833362;
-    acc += texture(blurTex, uv + vec2(0.559007984, 0.204148820) * k).rgb * 0.412542245;
-    acc += texture(blurTex, uv + vec2(-0.581554660, 0.240057308) * k).rgb * 0.371731547;
-    acc += texture(blurTex, uv + vec2(0.280347776, -0.599086909) * k).rgb * 0.334958043;
-    acc += texture(blurTex, uv + vec2(0.207169872, 0.660490205) * k).rgb * 0.301822354;
-    acc += texture(blurTex, uv + vec2(-0.624412405, -0.361859755) * k).rgb * 0.271964609;
-    acc += texture(blurTex, uv + vec2(0.732506831, -0.161039569) * k).rgb * 0.245060539;
-    acc += texture(blurTex, uv + vec2(-0.447037518, 0.635864863) * k).rgb * 0.220817951;
-    acc += texture(blurTex, uv + vec2(-0.103276014, -0.796973901) * k).rgb * 0.198973559;
-    acc += texture(blurTex, uv + vec2(0.634013451, 0.534347213) * k).rgb * 0.179290121;
-    acc += texture(blurTex, uv + vec2(-0.853183369, 0.035281807) * k).rgb * 0.161553864;
-    acc += texture(blurTex, uv + vec2(0.622331776, -0.619303232) * k).rgb * 0.145572165;
-    acc += texture(blurTex, uv + vec2(-0.041636411, 0.900425682) * k).rgb * 0.131171454;
-    acc += texture(blurTex, uv + vec2(-0.592150676, -0.709594422) * k).rgb * 0.118195332;
-    acc += texture(blurTex, uv + vec2(0.938032059, 0.126210892) * k).rgb * 0.106502871;
-    acc += texture(blurTex, uv + vec2(-0.794792670, 0.552996032) * k).rgb * 0.095967086;
-    acc += texture(blurTex, uv + vec2(0.217183078, -0.965400527) * k).rgb * 0.086473552;
-    return acc * 0.113533135;
+// The frosted wallpaper, blurred beforehand by blur.frag.
+vec3 blurAt(vec2 p) {
+    return texture(blurTex, (p - ubuf.blurRect.xy) / ubuf.blurRect.zw).rgb;
 }
 
 float luma(vec3 c) {
@@ -117,7 +88,7 @@ float luma(vec3 c) {
 vec3 sampleScene(vec2 p) {
     vec3 c = sharpAt(p);
     if (ubuf.frost > 0.0)
-        c = mix(c, blurAt(p, ubuf.blurRadius), ubuf.frost);
+        c = mix(c, blurAt(p), ubuf.frost);
     return c;
 }
 
@@ -155,17 +126,12 @@ void main() {
     float u = 1.0 - x;
     vec2 off = -n * ubuf.depth * appear * pow(u, 1.5) * ubuf.lensSign;
     vec3 col;
-    // The frost blur of the flat body, reused for the legibility scrim below.
-    vec3 bodyBlur = vec3(-1.0);
     // Inside the flat body off is zero, so the three channel samples are identical.
     if (ubuf.dispersion > 0.0 && dot(off, off) > 0.0) {
         // Fringe grows with the bend, so it only shows right at the edge.
         col = vec3(sampleScene(p + off * (1.0 - ubuf.dispersion)).r,
                    sampleScene(p + off).g,
                    sampleScene(p + off * (1.0 + ubuf.dispersion)).b);
-    } else if (ubuf.frost > 0.0 && dot(off, off) == 0.0) {
-        bodyBlur = blurAt(p, ubuf.blurRadius);
-        col = mix(sharpAt(p), bodyBlur, ubuf.frost);
     } else {
         col = sampleScene(p + off);
     }
@@ -184,8 +150,7 @@ void main() {
 
     // Legibility scrim: only where the wallpaper behind fights the foreground, and only a little.
     if (ubuf.scrim > 0.0) {
-        // The background behind the text: the body's frost blur, or one tap of the blurred copy.
-        float bg = luma(bodyBlur.r >= 0.0 ? bodyBlur : texture(blurTex, (p - ubuf.blurRect.xy) / ubuf.blurRect.zw).rgb);
+        float bg = luma(blurAt(p)); // the background behind the text
         float need = ubuf.fgLight > 0.5 ? smoothstep(0.35, 0.75, bg) : 1.0 - smoothstep(0.25, 0.65, bg);
         vec3 toward = ubuf.fgLight > 0.5 ? vec3(0.0) : vec3(1.0);
         col = mix(col, toward, need * ubuf.scrim * 0.12);

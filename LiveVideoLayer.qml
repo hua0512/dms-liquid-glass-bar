@@ -31,6 +31,16 @@ Item {
         tick.interval = Math.max(4, Math.ceil((f + 0.5) * 1000 / fps - pos));
     }
 
+    // Fades in over the still frame once there's a frame to show, like DMS's own video does.
+    opacity: shown ? 1 : 0
+    property bool shown: false
+    Behavior on opacity {
+        NumberAnimation {
+            duration: 300
+            easing.type: Easing.OutCubic
+        }
+    }
+
     onPlayChanged: showFrame()
     onClockChanged: showFrame()
     onFrameCountChanged: showFrame()
@@ -50,5 +60,9 @@ Item {
         // Keep showing the last frame until the next one is decoded.
         retainWhileLoading: true
         smooth: true
+        onStatusChanged: {
+            if (status === Image.Ready)
+                videoLayer.shown = true;
+        }
     }
 }
