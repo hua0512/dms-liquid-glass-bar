@@ -2,7 +2,7 @@
   "id": "liquidGlassBar",
   "name": "Liquid Glass Bar",
   "description": "Draws a refractive liquid-glass layer behind the bar, rendered from the wallpaper",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": "hua0512",
   "type": "daemon",
   "capabilities": [
