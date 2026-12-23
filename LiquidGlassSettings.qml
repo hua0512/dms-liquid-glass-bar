@@ -264,7 +264,7 @@ PluginSettings {
         visible: liveVideo.value
         settingKey: "liveFps"
         label: "Live video frame rate"
-        description: "How often the moving glass updates. Lower saves battery; 24 looks smooth for most videos."
+        description: "The most times a second the moving glass updates; slower videos keep their own rate. 60 keeps up with any video, lower saves battery. Videos longer than 2 minutes use 30 at most."
         options: [
             {
                 "label": "15",
@@ -277,8 +277,12 @@ PluginSettings {
             {
                 "label": "30",
                 "value": "30"
+            },
+            {
+                "label": "60",
+                "value": "60"
             }
         ]
-        defaultValue: "24"
+        defaultValue: "60"
     }
 }

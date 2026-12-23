@@ -25,7 +25,7 @@ PluginComponent {
             "contrast": { "def": 50, "min": 0, "max": 100 },
             "shadow": { "def": 50, "min": 0, "max": 100 },
             "contentTint": { "def": 30, "min": 0, "max": 100 },
-            "liveFps": { "def": "24", "values": ["15", "24", "30"] },
+            "liveFps": { "def": "60", "values": ["15", "24", "30", "60"] },
             "tintMode": { "def": "auto", "values": ["auto", "white", "black", "surface", "primary"] },
             "lensMode": { "def": "magnify", "values": ["magnify", "wrap"] },
             "shape": { "def": "capsule", "values": ["capsule", "bar"] },
@@ -66,7 +66,8 @@ PluginComponent {
     readonly property bool motion: !(Theme.reduceMotion ?? false)
     // Bend the moving picture of a video wallpaper instead of its still frame (decodes it again).
     readonly property bool liveVideo: setting("liveVideo")
-    // Frame rate of the live video glass: caps both the frames shown and the glass redraws.
+    // Highest frame rate of the live video glass (slower videos keep their own): caps both the
+    // frames shown and the glass redraws.
     readonly property int liveFps: Number(setting("liveFps"))
     // Re-colour the bar's widgets light or dark to suit what is behind the bar (like the macOS
     // menu bar), independent of the global light/dark mode.
@@ -1162,8 +1163,16 @@ PluginComponent {
             onScreenWChanged: requestProbe()
             onScreenHChanged: requestProbe()
             onPxRatioChanged: requestProbe()
-            onWinXChanged: requestProbe()
-            onWinYChanged: requestProbe()
+            // `lastShown` is in output coordinates too, and the window may get its real size only after
+            // the bar has come to rest: work it out again, or it stays off by that difference.
+            onWinXChanged: {
+                requestProbe();
+                scheduleUpdate();
+            }
+            onWinYChanged: {
+                requestProbe();
+                scheduleUpdate();
+            }
 
             // ---- wallpaper, laid out exactly like DMS's WallpaperBackground -----------------
 
@@ -1430,7 +1439,7 @@ PluginComponent {
             Loader {
                 id: videoStrip
                 active: win.liveWanted
-                source: Qt.resolvedUrl("video/VideoStrip.qml") + "?v=1"
+                source: Qt.resolvedUrl("video/VideoStrip.qml") + "?v=2"
                 onLoaded: {
                     item.win = win;
                     item.host = root;
@@ -1542,7 +1551,8 @@ PluginComponent {
                     "screen": name,
                     "src": c.src,
                     "start": c.start,
-                    "wide": wide
+                    "wide": wide,
+                    "verified": c.verified === true
                 };
             }
 
@@ -1647,7 +1657,7 @@ PluginComponent {
                         height: area.height
                         active: win.clip !== null && (win.livePlaying || liveGrace.running || win.liveHeld)
                         // Qt caches components by URL for the life of the shell; bump ?v= after editing the file.
-                        source: Qt.resolvedUrl("LiveVideoLayer.qml") + "?v=17"
+                        source: Qt.resolvedUrl("LiveVideoLayer.qml") + "?v=18"
                         onLoaded: item.clock = win
 
                         Binding {
@@ -1709,7 +1719,7 @@ PluginComponent {
             Loader {
                 id: clockCheck
                 active: liveVideo.item !== null && !!win.clip?.sig
-                source: Qt.resolvedUrl("ClockCheck.qml") + "?v=9"
+                source: Qt.resolvedUrl("ClockCheck.qml") + "?v=10"
                 onLoaded: item.clock = win
 
                 Binding {

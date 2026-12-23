@@ -20,7 +20,8 @@ Item {
 
     // {path, mtime, w, h, ms, fps, rate, colorSpace} of the current video, from ffprobe; w and h are
     // as shown (after rotation), and `rate` is `fps` as ffprobe wrote it (like 24000/1001), to hand
-    // back to ffmpeg exactly.
+    // back to ffmpeg exactly. `ms` isn't rounded: the clock wraps at it, so a fraction lost here
+    // would add up with every loop.
     property var info: null
     // The clip to show: {file, key, path, frames, fps, rect, sig}, or null.
     property var clip: null
@@ -30,6 +31,8 @@ Item {
 
     // Longer videos keep the still frame: their clip would be far too big.
     readonly property int maxMs: 10 * 60 * 1000
+    // Above 30 frames a second only for videos up to this long, to keep the clip's size in check.
+    readonly property int maxFastMs: 2 * 60 * 1000
     readonly property string path: win?.sourcePath ?? ""
     readonly property bool onBattery: win?.videoPausedOnBattery ?? false
     // The last cut that failed: not tried again until something changes.
@@ -119,7 +122,7 @@ Item {
         };
         // The average frame rate: r_frame_rate can be a timebase like 1000/1.
         const r = rate(kv.avg_frame_rate) ?? rate(kv.r_frame_rate);
-        const ms = Math.round(Number(kv.duration) * 1000);
+        const ms = Number(kv.duration) * 1000;
         // Phones store upright video sideways with a rotation. ffmpeg turns the picture before it
         // crops, and so does DMS's player, but ffprobe gives the size from before that.
         const turn = Math.round(Number(kv.rotation ?? kv["TAG:rotate"] ?? 0));
@@ -167,8 +170,10 @@ Item {
         // repeating frames of a variable-rate video. At the video's own rate it gets the exact
         // fraction from ffprobe, so it and the player agree. It comes before the scale, so frames
         // that are dropped are never scaled.
-        const ownFps = v.fps > 0 && v.fps <= host.liveFps;
-        const fps = ownFps ? v.fps : host.liveFps;
+        const fast = v.fps > 0 && v.ms > 0 && v.ms <= maxFastMs;
+        const maxFps = fast ? host.liveFps : Math.min(30, host.liveFps);
+        const ownFps = v.fps > 0 && v.fps <= maxFps;
+        const fps = ownFps ? v.fps : maxFps;
         const crop = "crop=" + cw + ":" + ch + ":" + x0 + ":" + y0;
         // JPEG decoders assume BT.601 colours, while HD video is usually BT.709. Untagged video gets
         // the matrix Qt's player would assume for it.

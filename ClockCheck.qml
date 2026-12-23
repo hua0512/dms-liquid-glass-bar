@@ -14,7 +14,7 @@ Item {
     visible: false
 
     // The glass window: beginClockCheck(), endClockCheck(), refundClockCheck(), clockPositionAt(t),
-    // correctClock(), screen, modelData.
+    // correctClock(), videoInfo, screen, modelData.
     property var clock: null
     // Folder of the current clip, which holds the fingerprints.
     property string folder: ""
@@ -33,7 +33,7 @@ Item {
 
     onCheckWantedChanged: {
         if (checkWanted)
-            checkDelay.start(2500);
+            checkDelay.start(1500);
         else
             checkDelay.stop();
     }
@@ -55,9 +55,11 @@ Item {
         onTriggered: check.startCheck()
     }
 
-    // The check in progress: {src, start, screen} of the clock it measures, and the fingerprint spec.
+    // The check in progress: {src, start, screen, wide, verified} of the clock it measures, and the fingerprint spec.
     property var token: null
     property var checkSig: null
+    // How far from the clock it searches (ms).
+    property real reach: 0
 
     function startCheck() {
         if (!checkWanted || !canRun || !sig || token || !clock)
@@ -81,13 +83,15 @@ Item {
         token = t;
         checkSig = sig;
         const r = sig.rect;
-        // Only the fingerprints around where the clock says the video is (3s either side of the
-        // two seconds of screenshots) are read back, so long videos cost no more than short ones.
+        // Only the fingerprints around where the clock says the video is are read back, so long
+        // videos cost no more than short ones: 30s either side of the screenshots, or 3s once a
+        // check has confirmed the clock, which then can't be far off.
         // A wide check reads them all (the script prints every row when there are no more than
         // `count`): its clock was only guessed, and the guess may be off by any amount. Capped at
         // about eleven minutes of video, which bounds the text read back to about 15MB.
-        const first = Math.floor((pos - 3000) * sig.fps / 1000);
-        const count = t.wide ? 20000 : Math.ceil(8000 * sig.fps / 1000);
+        reach = t.wide ? Infinity : t.verified ? 3000 : 30000;
+        const first = t.wide ? 0 : Math.floor((pos - reach) * sig.fps / 1000);
+        const count = t.wide ? 20000 : Math.ceil((2 * reach + 4000) * sig.fps / 1000);
         const dir = (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/dms-liquid-glass-bar-check-" + Qt.md5(String(clock.modelData)).slice(0, 12);
         shooter.command = ["bash", "-c", shooter.script, "bash", dir,
             Math.round(scr.x + r.x) + "," + Math.round(scr.y + r.y) + " " + Math.max(1, Math.round(r.width)) + "x" + Math.max(1, Math.round(r.height)),
@@ -134,7 +138,7 @@ Item {
         onTriggered: check.stopCheck(15000)
     }
 
-    // Eight screenshots of the gap, 200ms apart, then the fingerprints near the clock's position
+    // Twelve screenshots of the gap, 200ms apart, then the fingerprints near the clock's position
     // and the screenshots shrunk to fingerprint size by ffmpeg (as the fingerprints were made).
     // Prints "T start end" (µs since the epoch) per screenshot, "N frames", "R index values..."
     // per fingerprint and "F values..." per screenshot.
@@ -148,7 +152,7 @@ Item {
             'trap \'rm -rf "$t"\' EXIT',
             'trap \'exit 1\' TERM INT HUP',
             'k=0',
-            'for i in 1 2 3 4 5 6 7 8; do',
+            'for i in 1 2 3 4 5 6 7 8 9 10 11 12; do',
             '    [ $i -gt 1 ] && sleep 0.2',
             '    t0=$EPOCHREALTIME',
             '    timeout 1 grim -g "$2" -s 1 -t ppm "$t/$((k + 1)).ppm" 2>/dev/null || continue',
@@ -172,10 +176,10 @@ Item {
                 return;
             }
             if (code === 0 && check.checkSig) {
-                check.job = check.newJob(shooterOut.text, check.checkSig);
+                check.job = check.newJob(shooterOut.text, check.checkSig, check.reach);
                 work.start();
             } else {
-                check.finishCheck([]);
+                check.finishCheck(null);
             }
         }
     }
@@ -198,67 +202,25 @@ Item {
                 return;
             stop();
             check.job = null;
-            check.finishCheck(check.jobDeltas(j));
+            check.finishCheck(j.result);
         }
     }
 
-    // Zero mean, unit length. (An indexed loop: `for (const x of v)` is five times slower in Qt's
-    // engine.)
-    function normalized(v) {
-        let mean = 0;
-        for (let i = 0; i < v.length; i++)
-            mean += v[i];
-        mean /= v.length;
-        let len = 0;
-        const out = new Float32Array(v.length);
-        for (let i = 0; i < v.length; i++) {
-            out[i] = v[i] - mean;
-            len += out[i] * out[i];
-        }
-        len = Math.sqrt(len) || 1;
-        for (let i = 0; i < v.length; i++)
-            out[i] /= len;
-        return out;
-    }
-
-    // A screenshot's moving part: each line along the band is fitted to what every fingerprint
-    // shares (gain and offset absorb the glass's shadow and colour handling), and what's left is
-    // compared.
-    function shotResidual(shot, sg, mean) {
-        const wide = sg.w >= sg.h;
-        const lines = wide ? sg.h : sg.w, along = wide ? sg.w : sg.h;
-        // A typed array, like the fingerprints passed to normalized(): once it has seen both kinds,
-        // Qt's engine runs it about five times slower for good.
-        const out = new Float64Array(shot.length);
-        for (let l = 0; l < lines; l++) {
-            const idx = k => wide ? l * sg.w + k : k * sg.w + l;
-            let mx = 0, my = 0;
-            for (let k = 0; k < along; k++) {
-                mx += mean[idx(k)] / along;
-                my += shot[idx(k)] / along;
-            }
-            let sxy = 0, sxx = 0;
-            for (let k = 0; k < along; k++) {
-                sxy += (mean[idx(k)] - mx) * (shot[idx(k)] - my);
-                sxx += (mean[idx(k)] - mx) * (mean[idx(k)] - mx);
-            }
-            const a = sxx > 0 ? sxy / sxx : 0;
-            for (let k = 0; k < along; k++)
-                out[idx(k)] = shot[idx(k)] - my - a * (mean[idx(k)] - mx);
-        }
-        return normalized(out);
-    }
-
-    // Matching the shooter's output, in steps (stepJob): reading it a line at a time, then the
-    // fingerprints' mean a row at a time, then each fingerprint against every screenshot. A wide
+    // Matching the shooter's output, in steps (stepJob): reading it a line at a time, then each
+    // fingerprint against every screenshot, then every offset the clock could be off by. A wide
     // check is 30 rows of 192 values per second of video, about 14MB of text for ten minutes.
-    function newJob(text, sg) {
-        const len = sg.w * sg.h;
+    //
+    // An offset is judged by all screenshots together: they and the fingerprints it says they show
+    // must change in the same way from one to the next. What doesn't change (the still parts of the
+    // picture, the glass's shadow, small differences in colour) drops out, so this works even where
+    // little moves. `reach`: the largest offset to try (ms).
+    function newJob(text, sg, reach) {
         return {
             "text": text,
             "at": 0,
             "sg": sg,
-            "len": len,
+            "len": sg.w * sg.h,
+            "reach": reach,
             "stage": 0,
             "times": [],
             "shots": [],
@@ -268,15 +230,22 @@ Item {
             "ids": [],
             "rows": [],
             "slots": [],
-            "mean": new Float32Array(len),
             "k": 0,
-            "v": new Float64Array(len),
-            "fr": new Array(len).fill(0),
-            // Each screenshot's moving part, its score against every row, and its best row.
-            "res": null,
-            "scores": null,
-            "best": null,
-            "bi": null
+            // Where the clock was at each screenshot, and the video's length (ms).
+            "pos": null,
+            "ms": 0,
+            // Each fingerprint times each screenshot, and times itself.
+            "cross": null,
+            "energy": null,
+            // Three sets of screenshots: all of them, the even ones and the odd ones. Each has its
+            // mean, how much it changes, and its best score and offset.
+            "means": null,
+            "changes": null,
+            "best": [-2, -2, -2],
+            "offsets": [0, 0, 0],
+            "scores": [0, 0, 0],
+            "sums": null,
+            "result": null
         };
     }
 
@@ -338,13 +307,6 @@ Item {
         }
     }
 
-    // The fingerprints minus what they all share (the still parts of the picture).
-    function addToMean(mean, f, n) {
-        const len = mean.length;
-        for (let i = 0; i < len; i++)
-            mean[i] += f[i] / n;
-    }
-
     function dot(a, b) {
         const len = a.length;
         let d = 0;
@@ -353,31 +315,108 @@ Item {
         return d;
     }
 
-    // Scores fingerprint `k` (of `n`) against every screenshot.
-    function matchRow(j, k, n) {
-        const f = j.rows[k], mean = j.mean, len = mean.length, v = j.v;
+    // Everything is read: gets the screenshots ready to compare. False if they can't be.
+    function prepare(j) {
+        const n = j.ids.length, count = j.shots.length, len = j.len;
+        if (n === 0 || j.total <= 0 || count < 6 || count !== j.times.length)
+            return false;
+        j.pos = j.times.map(t => clock.clockPositionAt(t));
+        j.ms = clock.videoInfo?.ms ?? 0;
+        if (j.pos.indexOf(null) >= 0 || !(j.ms > 0))
+            return false;
+        j.cross = new Float64Array(count * n);
+        j.energy = new Float64Array(n);
+        j.sums = [new Array(len).fill(0), new Array(len).fill(0)];
+        j.means = [];
+        j.changes = [];
+        for (const set of [j.shots, j.shots.filter((s, i) => i % 2 === 0), j.shots.filter((s, i) => i % 2 === 1)]) {
+            const mean = new Array(len).fill(0);
+            let e = 0;
+            for (const s of set) {
+                for (let i = 0; i < len; i++)
+                    mean[i] += s[i] / set.length;
+                e += dot(s, s);
+            }
+            j.means.push(mean);
+            j.changes.push(e - set.length * dot(mean, mean));
+        }
+        return true;
+    }
+
+    // Fingerprint `k` times every screenshot.
+    function multiplyRow(j, k) {
+        const n = j.ids.length;
+        // As a plain array, which Qt's engine reads about twice as fast as a typed one.
+        const f = Array.from(j.rows[k]);
+        for (let s = 0; s < j.shots.length; s++)
+            j.cross[s * n + k] = dot(j.shots[s], f);
+        j.energy[k] = dot(f, f);
+        j.rows[k] = f;
+    }
+
+    // How alike the changes are, from -1 to 1, for each set of screenshots, if the clock is `off` ms
+    // behind; into j.scores. False if a fingerprint it needs wasn't read.
+    function scoreOffset(j, off) {
+        const sg = j.sg, n = j.ids.length, len = j.len, count = j.shots.length, a = j.sums[0], b = j.sums[1];
         for (let i = 0; i < len; i++)
-            v[i] = f[i] - mean[i];
-        // Multiplied as plain arrays, which Qt's engine reads about twice as fast as typed ones.
-        const f32 = normalized(v), fr = j.fr;
-        for (let i = 0; i < len; i++)
-            fr[i] = f32[i];
-        const res = j.res, best = j.best, bi = j.bi, scores = j.scores;
-        for (let s = 0; s < res.length; s++) {
-            const d = dot(res[s], fr);
-            scores[s * n + k] = d;
-            if (d > best[s]) {
-                best[s] = d;
-                bi[s] = k;
+            a[i] = b[i] = 0;
+        let xa = 0, xb = 0, ea = 0, eb = 0;
+        for (let s = 0; s < count; s++) {
+            const at = ((j.pos[s] + off) % j.ms + j.ms) % j.ms;
+            const k = j.slots[(Math.round(at * sg.fps / 1000 - sg.phase) + j.total) % j.total];
+            if (k === undefined)
+                return false;
+            const f = j.rows[k], odd = s % 2 === 1, sum = odd ? b : a;
+            for (let i = 0; i < len; i++)
+                sum[i] += f[i];
+            if (odd) {
+                xb += j.cross[s * n + k];
+                eb += j.energy[k];
+            } else {
+                xa += j.cross[s * n + k];
+                ea += j.energy[k];
             }
         }
+        const all = j.means[0], even = j.means[1], odd = j.means[2];
+        let ma = 0, mb = 0, mc = 0, na = 0, nb = 0, nc = 0;
+        for (let i = 0; i < len; i++) {
+            const x = a[i], y = b[i], z = x + y;
+            ma += even[i] * x;
+            mb += odd[i] * y;
+            mc += all[i] * z;
+            na += x * x;
+            nb += y * y;
+            nc += z * z;
+        }
+        const half = Math.ceil(count / 2);
+        const ratio = (x, e, c) => e > 1e-3 && c > 1e-3 ? x / Math.sqrt(e * c) : 0;
+        j.scores[0] = ratio(xa + xb - mc, ea + eb - nc / count, j.changes[0]);
+        j.scores[1] = ratio(xa - ma, ea - na / half, j.changes[1]);
+        j.scores[2] = ratio(xb - mb, eb - nb / (count - half), j.changes[2]);
+        return true;
+    }
+
+    // The offset of set `c` more finely than a fingerprint frame: the middle of the best stretch
+    // around the one found.
+    function refine(j, c) {
+        const step = 1000 / j.sg.fps, found = [];
+        let top = -2;
+        for (let o = j.offsets[c] - 1.5 * step; o <= j.offsets[c] + 1.5 * step; o += 4) {
+            if (!scoreOffset(j, o))
+                continue;
+            found.push([o, j.scores[c]]);
+            top = Math.max(top, j.scores[c]);
+        }
+        const near = found.filter(f => f[1] >= top - 0.01);
+        j.best[c] = top;
+        if (near.length > 0)
+            j.offsets[c] = near.reduce((x, f) => x + f[0], 0) / near.length;
     }
 
     // Works on the job for about `ms` milliseconds; true once it is done.
     function stepJob(j, ms) {
         const end = Date.now() + ms;
         do {
-            const n = j.ids.length;
             if (j.stage === 0) {
                 if (j.at < j.text.length) {
                     let e = j.text.indexOf("\n", j.at);
@@ -388,76 +427,58 @@ Item {
                     continue;
                 }
                 j.text = "";
-                if (n === 0 || j.total <= 0 || j.shots.length !== j.times.length) {
-                    j.stage = 3;
+                if (!prepare(j))
                     return true;
-                }
                 j.stage = 1;
             } else if (j.stage === 1) {
-                addToMean(j.mean, j.rows[j.k], n);
-                if (++j.k < n)
+                multiplyRow(j, j.k);
+                if (++j.k < j.ids.length)
                     continue;
-                j.res = j.shots.map(s => Array.from(shotResidual(s, j.sg, j.mean)));
-                j.scores = new Float64Array(j.res.length * n);
-                j.best = j.res.map(() => -2);
-                j.bi = j.res.map(() => -1);
                 j.k = 0;
                 j.stage = 2;
             } else if (j.stage === 2) {
-                matchRow(j, j.k, n);
-                if (++j.k < n)
+                // Nearest offsets first, so of two equal matches the one closer to the clock wins.
+                const off = (j.k % 2 === 1 ? 1 : -1) * Math.ceil(j.k / 2) * 1000 / j.sg.fps;
+                if (Math.abs(off) <= Math.min(j.reach, j.ms / 2)) {
+                    j.k++;
+                    if (!scoreOffset(j, off))
+                        continue;
+                    for (let c = 0; c < 3; c++) {
+                        if (j.scores[c] > j.best[c]) {
+                            j.best[c] = j.scores[c];
+                            j.offsets[c] = off;
+                        }
+                    }
                     continue;
-                j.rows = null;
+                }
+                j.k = 0;
                 j.stage = 3;
-                return true;
             } else {
+                refine(j, j.k);
+                if (++j.k < 3)
+                    continue;
+                const d = j.ms, apart = Math.abs(((j.offsets[1] - j.offsets[2]) % d + 1.5 * d) % d - d / 2);
+                j.result = {
+                    "offset": j.offsets[0],
+                    "score": j.best[0],
+                    "apart": apart
+                };
+                j.rows = null;
                 return true;
             }
         } while (Date.now() < end)
         return false;
     }
 
-    // How far off the clock is (ms) for each screenshot that clearly matches a fingerprint, once
-    // the job is done.
-    function jobDeltas(j) {
-        if (j.stage !== 3 || !j.res)
-            return [];
-        const sg = j.sg, total = j.total, n = j.ids.length;
-        const d = total * 1000 / sg.fps;
-        const score = (s, i) => {
-            const k = j.slots[i];
-            return k === undefined ? undefined : j.scores[s * n + k];
-        };
-        const out = [];
-        for (let s = 0; s < j.res.length; s++) {
-            const best = j.best[s], bi = j.bi[s] < 0 ? -1 : j.ids[j.bi[s]];
-            const clockPos = clock.clockPositionAt(j.times[s]);
-            if (bi < 0 || best < 0.9 || clockPos === null)
-                continue;
-            // Refined between its neighbours, when both were read.
-            const a = score(s, (bi - 1 + total) % total), c = score(s, (bi + 1) % total);
-            const den = a !== undefined && c !== undefined ? a - 2 * best + c : 0;
-            const sub = den < 0 ? Math.max(-0.5, Math.min(0.5, 0.5 * (a - c) / den)) : 0;
-            const shown = (bi + sg.phase + sub) * 1000 / sg.fps;
-            out.push(((shown - clockPos) % d + 1.5 * d) % d - d / 2);
-        }
-        return out;
-    }
-
-    function finishCheck(deltas) {
+    // `r`: what the job found, or null.
+    function finishCheck(r) {
         const t = token;
         release();
-        // At least three screenshots must agree on the offset, within about two video frames
-        // (some may match the wrong frame where the picture hardly moves). Four for a wide check,
-        // where a whole video gives a chance match many more frames to land on.
-        let agree = [];
-        for (const x of deltas) {
-            const near = deltas.filter(y => Math.abs(y - x) <= 40);
-            if (near.length > agree.length)
-                agree = near;
-        }
-        if (t && agree.length >= (t.wide ? 4 : 3))
-            clock.correctClock(agree.reduce((x, y) => x + y, 0) / agree.length, t);
+        // A chance match hardly ever looks this good, and then the even and the odd screenshots
+        // don't point to the same moment. (Matches against the wrong video scored 0.1 at most,
+        // right ones 0.6 and up, with the two halves mostly within 40ms of each other.)
+        if (t && r && r.score >= 0.6 && r.apart <= 50)
+            clock.correctClock(r.offset, t);
         else if (checkWanted)
             checkDelay.start(15000); // no clear match: keep the clock, and try once more later
     }
