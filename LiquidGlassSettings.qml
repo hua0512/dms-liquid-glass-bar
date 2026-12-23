@@ -20,7 +20,11 @@ PluginSettings {
     readonly property var liveStates: pluginService?.globalVars?.[pluginId]?.liveStates ?? ({})
     readonly property var liveTexts: ({
             "preparing": "Preparing the video. The glass shows a still frame until it's done.",
-            "playing": "Playing.",
+            "playing": "Playing. Checking that it's in step with the wallpaper.",
+            "playing-synced": "Playing, in step with the wallpaper.",
+            "playing-nogap": "Playing, but it may be a little out of step with the wallpaper. Checking that needs a gap between the bar and the screen edge: set Edge spacing in the bar's settings.",
+            "playing-nogrim": "Playing, but it may be a little out of step with the wallpaper. Checking that needs grim, which isn't installed.",
+            "playing-unsure": "Playing, but it may be a little out of step with the wallpaper. That couldn't be checked with this video, most likely because too little moves at the screen edge.",
             "paused": "Paused, along with the wallpaper or while the bar is hidden.",
             "restart": "Restart DMS (dms restart) to finish updating the plugin.",
             "noffmpeg": "ffmpeg isn't installed, so the glass shows a still frame.",

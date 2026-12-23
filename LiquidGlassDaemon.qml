@@ -301,7 +301,8 @@ PluginComponent {
     }
 
     // What live video glass is doing on each output, for the settings page and `status`: preparing,
-    // playing, paused, restart, or one of VideoStrip.qml's problems.
+    // playing (its timing isn't checked yet), playing-synced, playing-nogap, playing-nogrim or
+    // playing-unsure (see liveSync), paused, restart, or one of VideoStrip.qml's problems.
     property var liveStates: ({})
     function setLiveState(screenName, state) {
         if (!screenName || (liveStates[screenName] ?? "") === state)
@@ -1355,7 +1356,8 @@ PluginComponent {
             // (null while paused), start: when DMS first plays this video, screen: the output
             // object it plays on, checks: clock checks used (see beginClockCheck), lastCheck,
             // verified: whether a check has ever confirmed it, wides: whole-video searches used,
-            // refunds: checks given back}.
+            // refunds: checks given back, checking: whether a check is running, problem: what the
+            // last one ran into ("nogrim"), if anything}.
             function updateClock() {
                 const svc = root.pluginService;
                 if (!svc || !screen)
@@ -1391,7 +1393,9 @@ PluginComponent {
                         "lastCheck": 0,
                         "verified": false,
                         "wides": 0,
-                        "refunds": 0
+                        "refunds": 0,
+                        "checking": false,
+                        "problem": ""
                     };
                 } else if (dmsVideoPlays && old.since === null) {
                     // The crossfade runs even while DMS is paused, so it may be over already.
@@ -1453,10 +1457,31 @@ PluginComponent {
                 if (videoStrip.status === Loader.Error)
                     return "restart";
                 if (clip)
-                    return livePlaying ? "playing" : "paused";
+                    return !livePlaying ? "paused" : liveSync ? "playing-" + liveSync : "playing";
                 return videoStrip.item?.problem || (videoPausedOnBattery ? "paused" : "preparing");
             }
-            onLiveStateChanged: root.setLiveState(screen?.name ?? "", liveState)
+            // Deferred: publishing it changes the plugin globals that liveSync reads.
+            onLiveStateChanged: Qt.callLater(publishLiveState)
+            function publishLiveState() {
+                root.setLiveState(screen?.name ?? "", liveState);
+            }
+
+            // Whether the glass is known to be in step with DMS's video: "synced" once a clock check
+            // confirmed it, "" while that's still to come, or why it can't be told: "nogap" (nowhere
+            // to compare them), "nogrim" (no screenshots) or "unsure" (the checks matched nothing).
+            readonly property string liveSync: {
+                const _dep = root.pluginService?.globalVars;
+                const c = currentClock();
+                if (!c || !clip)
+                    return "";
+                if (c.verified)
+                    return "synced";
+                if (!clip.sig)
+                    return videoInfo?.fps > 0 ? "nogap" : "unsure";
+                if (c.problem)
+                    return c.problem;
+                return (c.checks ?? 0) >= 2 && !c.checking ? "unsure" : "";
+            }
 
             // The player only exists while it plays, and for a short while after DMS pauses or the
             // bar hides, so a quick overview or unlock doesn't reload it. On battery DMS leaves the
@@ -1543,6 +1568,7 @@ PluginComponent {
                 };
                 c.checks = (c.checks ?? 0) + 1;
                 c.lastCheck = now;
+                c.checking = true;
                 const wide = !c.verified && c.checks >= 2 && (c.wides ?? 0) < 2;
                 if (wide)
                     c.wides = (c.wides ?? 0) + 1;
@@ -1556,9 +1582,17 @@ PluginComponent {
                 };
             }
 
-            function endClockCheck(t) {
+            // `problem`: what the check ran into, or "", if it ran to its end.
+            function endClockCheck(t, problem) {
                 if (root.checkOwners[t.screen]?.key === modelData)
                     delete root.checkOwners[t.screen];
+                const c = currentClock();
+                if (!c || c.src !== t.src || c.start !== t.start || screen?.name !== t.screen)
+                    return;
+                setClock(Object.assign({}, c, {
+                    "checking": false,
+                    "problem": problem ?? c.problem ?? ""
+                }));
             }
 
             // Gives a check back that was cut short because the bar hid or DMS paused, so a bar that
@@ -1715,7 +1749,7 @@ PluginComponent {
             Loader {
                 id: clockCheck
                 active: liveVideo.item !== null && !!win.clip?.sig
-                source: Qt.resolvedUrl("ClockCheck.qml") + "?v=11"
+                source: Qt.resolvedUrl("ClockCheck.qml") + "?v=12"
                 onLoaded: item.clock = win
 
                 Binding {

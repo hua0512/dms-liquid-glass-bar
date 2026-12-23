@@ -121,10 +121,11 @@ Item {
             checkDelay.start(retryMs);
     }
 
-    function release() {
+    // `problem`: what a check that ran to its end ran into ("nogrim" or ""); left out for one cut short.
+    function release(problem) {
         if (token && clock) {
             try {
-                clock.endClockCheck(token);
+                clock.endClockCheck(token, problem);
             } catch (e) {}
         }
         token = null;
@@ -147,7 +148,8 @@ Item {
         property bool aborted: false
         readonly property string script: [
             't=$1 n=$(($6 * $7))',
-            'command -v grim >/dev/null && command -v ffmpeg >/dev/null || exit 127',
+            'command -v grim >/dev/null || exit 127',
+            'command -v ffmpeg >/dev/null || exit 1',
             'rm -rf "$t"; mkdir -p "$t" || exit 1',
             'trap \'rm -rf "$t"\' EXIT',
             'trap \'exit 1\' TERM INT HUP',
@@ -179,7 +181,7 @@ Item {
                 check.job = check.newJob(shooterOut.text, check.checkSig, check.reach);
                 work.start();
             } else {
-                check.finishCheck(null);
+                check.finishCheck(null, code === 127 ? "nogrim" : "");
             }
         }
     }
@@ -474,10 +476,10 @@ Item {
         return false;
     }
 
-    // `r`: what the job found, or null.
-    function finishCheck(r) {
+    // `r`: what the job found, or null. `problem`: why it couldn't run ("nogrim"), if it couldn't.
+    function finishCheck(r, problem) {
         const t = token;
-        release();
+        release(problem ?? "");
         // A chance match hardly ever looks this good, and then the even and the odd screenshots
         // don't agree on it. (Matches against the wrong video scored 0.1 at most, right ones 0.6 and
         // up, with the two halves mostly within 40ms of each other. Where a video holds still for a
