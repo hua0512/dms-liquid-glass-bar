@@ -34,7 +34,7 @@ Your bar becomes a clear glass capsule floating just above the edge of the scree
 - 🌗 **Always readable.** Like the macOS menu bar, text and icons turn white over dark wallpapers and dark over light ones, in both light and dark mode.
 - 🖼️ **Follows your wallpaper.** The glass picks up the wallpaper's colours, fades along when you change the wallpaper, and the text turns light or dark on the way.
 - ✨ **Alive, but calm.** A soft light follows your pointer over the bar, and the glass forms and melts away when the bar shows or hides.
-- 🎚️ **Make it yours.** Sliders for refraction, frost, highlights, tint, shadow and more.
+- 🎚️ **Make it yours.** Three presets to start from, and sliders for refraction, frost, highlights, tint, shadow and more.
 - 🔋 **Battery friendly.** Nothing animates in the background. It only redraws when something changes or while you're pointing at the bar.
 
 ## Install
@@ -44,38 +44,51 @@ git clone https://github.com/hua0512/dms-liquid-glass-bar ~/.config/DankMaterial
 dms ipc call plugins enable liquidGlassBar
 ```
 
-Then let the glass shine through:
+Then open **Settings → Plugins → Liquid Glass Bar**:
 
-1. Open **Settings → Bar → Appearance**, set the bar's **transparency to 0** and turn its **border off**.
-2. For the floating Apple look, on the same page set **Edge spacing** to **8**, turn **Goth corners** off, and under **Widget style → Background** turn on **Override** and set the **Opacity** to **0**, so the widgets sit straight on the glass.
-3. **On niri**, add this to `~/.config/niri/config.kdl`. The first rule turns off the compositor's own blur for the bar. The other two keep the glass still, together with the wallpaper, so it doesn't slide away when you switch workspaces or shrink into the overview (and fade back in late) when you open and close it:
-
-   ```kdl
-   layer-rule {
-       match namespace="^dms:bar$"
-       background-effect {
-           blur false
-       }
-   }
-   layer-rule {
-       match namespace="^quickshell$"
-       place-within-backdrop true
-   }
-   layer-rule {
-       match namespace="^dms:liquid-glass$"
-       place-within-backdrop true
-   }
-   ```
-
-   Keep the last two rules together: with only the glass rule, the wallpaper would cover the glass. They also need a transparent workspace background, or niri draws a plain grey over the wallpaper. DMS's own niri config already has this:
-
-   ```kdl
-   layout {
-       background-color "transparent"
-   }
-   ```
+1. Press **Set up my bar**. It makes the bar and its widgets see-through, removes the border and goth corners, and floats the bar off the screen edge. **Undo** puts everything back.
+2. **On niri**, press **Copy niri rules** and paste them at the end of `~/.config/niri/config.kdl`.
+3. Pick a **preset**: *Clear*, *Balanced* or *Frosted*. Fine-tune it with the sliders if you like; your own mix stays available as *Custom*.
 
 That's it.
+
+<details>
+<summary><b>What setup changes, and the niri rules</b></summary>
+
+**Set up my bar** changes these in **Settings → Bar → Appearance**, for every bar that isn't an island. You can also set them yourself:
+
+- the bar's **transparency** to **0**, its **border** off
+- **Placement** to **Floating**, **Edge spacing** to **8** (more is kept) and **Goth corners** off
+- under **Widget style → Background**, **Override** on and **Opacity** at **0**, so the widgets sit straight on the glass
+
+**The niri rules:** the first turns off the compositor's own blur for the bar. The other two keep the glass still, together with the wallpaper, so it doesn't slide away when you switch workspaces or shrink into the overview (and fade back in late) when you open and close it:
+
+```kdl
+layer-rule {
+    match namespace="^dms:bar$"
+    background-effect {
+        blur false
+    }
+}
+layer-rule {
+    match namespace="^quickshell$"
+    place-within-backdrop true
+}
+layer-rule {
+    match namespace="^dms:liquid-glass$"
+    place-within-backdrop true
+}
+```
+
+Keep the last two rules together: with only the glass rule, the wallpaper would cover the glass. They also need a transparent workspace background, or niri draws a plain grey over the wallpaper. DMS's own niri config already has this:
+
+```kdl
+layout {
+    background-color "transparent"
+}
+```
+
+</details>
 
 ## Make it yours
 
@@ -83,6 +96,7 @@ Open **Settings → Plugins → Liquid Glass Bar** and adjust:
 
 | Setting | What it does |
 |---|---|
+| **Preset** | *Clear*, *Balanced* (the defaults) or *Frosted*. Sets the look sliders in one go; *Custom* brings your own mix back |
 | **Frost** | Clear glass, or soft and milky |
 | **Refraction** | How strongly the edges bend the wallpaper |
 | **Edge lensing** | *Magnify* (like a lens) or *Wrap* (the edge curls in what's beyond it) |
@@ -107,11 +121,14 @@ dms ipc call liquidGlass set frost 60
 dms ipc call liquidGlass set frost default
 dms ipc call liquidGlass get      # every setting
 dms ipc call liquidGlass status   # what live video glass is doing on each screen
+dms ipc call liquidGlass preset frosted   # or clear, balanced, custom
+dms ipc call liquidGlass setup    # set the bar up for the glass
+dms ipc call liquidGlass undoSetup
 ```
 
 ## Good to know
 
-- **Requirements:** DankMaterialShell / Dux Shell **2.1 or newer** with a normal docked bar (island mode isn't supported). Made and tested on **niri**.
+- **Requirements:** DankMaterialShell / Dux Shell **2.1 or newer** with a normal docked bar (island mode and DMS's frame around the screen aren't supported). Made and tested on **niri**.
 - **Only the wallpaper is bent.** A floating window behind the bar shows through clearly instead.
 - **Scroll fill mode:** the glass follows the wallpaper's per-workspace position, catching up just after DMS's own slide settles. Video wallpapers stay centred, as DMS plays them.
 - **Video wallpapers** show a still frame in the glass, unless you turn on **Live video glass**. It needs **ffmpeg**: the first time you use a video, the plugin spends a few seconds preparing the strip behind the bar, and shows the still frame until that's done (or for good, without ffmpeg). After that it costs a little extra battery, a bit less at a lower frame rate. It pauses whenever DMS pauses its video (on battery too, if you've set DMS to do that) or the bar is hidden. Videos longer than 10 minutes always keep the still frame. The prepared strips live in `~/.cache/dms-liquid-glass-bar`, which is kept to around 200 MB, though the strip in use can take up to about 1 GB. Shortly after the glass starts moving (and again now and then when DMS resumes the video), the plugin takes a few tiny screenshots of the wallpaper between the bar and the screen edge with **grim** to line the glass up with DMS's video, so the two usually stay within a couple of hundredths of a second. That needs grim and a small gap there (a floating bar); without them, or if nothing moves in the gap, the glass can be up to about half a second ahead or behind, or more if you turned the plugin on while the video was already playing. The settings page tells you when that's the case, and why.
@@ -119,11 +136,14 @@ dms ipc call liquidGlass status   # what live video glass is doing on each scree
 
 ## Turn it off
 
+Press **Undo** in the plugin's settings to put your bar back, then turn the plugin off:
+
 ```sh
+dms ipc call liquidGlass undoSetup
 dms ipc call plugins disable liquidGlassBar
 ```
 
-Then bring back your bar's transparency, border, edge spacing and widget background in **Settings → Bar → Appearance**.
+If you set the bar up by hand, change it back in **Settings → Bar → Appearance**.
 
 <details>
 <summary><b>How it works (for the curious)</b></summary>

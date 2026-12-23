@@ -90,6 +90,146 @@ PluginComponent {
     onShapeModeChanged: shapeChanged()
     signal shapeChanged
 
+    // ---- presets ---------------------------------------------------------------------------------
+
+    // The settings a preset decides, and what each preset sets them to where it isn't the default.
+    // The rest (shape, lens, motion, text colour, video) is left as it is.
+    readonly property var presetKeys: ["frost", "refraction", "dispersion", "shadow", "rimHighlight", "contrast", "contentTint", "saturation", "tintStrength"]
+    readonly property var presets: ({
+            "clear": { "frost": 10, "refraction": 85, "dispersion": 25, "rimHighlight": 85, "contentTint": 10 },
+            "balanced": {},
+            "frosted": { "frost": 100, "refraction": 45, "dispersion": 5, "rimHighlight": 55, "contentTint": 50, "saturation": 130 }
+        })
+    function presetValues(name) {
+        const out = {};
+        for (const key of presetKeys)
+            out[key] = presets[name][key] ?? settingSpecs[key].def;
+        return out;
+    }
+    readonly property var presetSettings: {
+        const out = {};
+        for (const key of presetKeys)
+            out[key] = setting(key);
+        return out;
+    }
+    // The preset in use, or "custom".
+    readonly property string preset: Object.keys(presets).find(name => {
+        const values = presetValues(name);
+        return presetKeys.every(key => values[key] === presetSettings[key]);
+    }) ?? "custom"
+    // The user's own mix, kept when they pick a preset, so they can go back to it ("custom").
+    readonly property var customMix: pluginData?.customMix ?? null
+
+    function applyPreset(name) {
+        const values = name === "custom" ? customMix : presets[name] ? presetValues(name) : null;
+        if (!values || !pluginService)
+            return false;
+        if (name === preset)
+            return true; // above all, don't bring back an older mix over the current one
+        if (preset === "custom")
+            pluginService.savePluginData(pluginId, "customMix", presetSettings);
+        for (const key of presetKeys) {
+            const v = checkedSetting(key, values[key]);
+            if (v !== undefined && v !== setting(key))
+                pluginService.savePluginData(pluginId, key, v);
+        }
+        return true;
+    }
+
+    // ---- setting the bar up ----------------------------------------------------------------------
+
+    // DMS's settings of the bars the glass goes under.
+    readonly property var glassBars: (SettingsData.barConfigs ?? []).filter(c => c && c.enabled !== false && c.island !== true && c.dot !== true)
+
+    // What has to change in a bar's settings for the glass to look as it should: {key: value}.
+    function setupChanges(c) {
+        const want = {
+            // The bar's own background would cover the glass. Its opacity only counts while the bar
+            // doesn't follow the interface style.
+            "followInterfaceStyle": false,
+            "transparency": 0,
+            "borderEnabled": false,
+            "gothCornersEnabled": false,
+            // Floating, with a gap for the shadow and for checking live video's timing.
+            "attachToScreenEdge": false,
+            "spacing": Math.max(8, c.spacing ?? 4)
+        };
+        if (c.noBackground !== true) {
+            want.widgetFollowInterfaceStyle = false;
+            want.widgetTransparency = 0;
+        }
+        const unset = {
+            "borderEnabled": false,
+            "gothCornersEnabled": false,
+            "attachToScreenEdge": false
+        };
+        const out = {};
+        for (const key in want) {
+            if ((c[key] ?? unset[key]) !== want[key])
+                out[key] = want[key];
+        }
+        return out;
+    }
+
+    // For the settings page: "frame" while DMS draws its frame around the screen (it takes the bar
+    // in, without glass, and clearing the bar would clear the frame), "covered" while a bar's own
+    // background hides the glass, "partly" while only the rest of the look is missing, or "ready".
+    readonly property string barSetup: {
+        if (SettingsData.frameEnabled)
+            return "frame";
+        if (glassBars.some(c => (SettingsData.barTransparency ? SettingsData.barTransparency(c) : c.transparency ?? 1) > 0))
+            return "covered";
+        return glassBars.some(c => Object.keys(setupChanges(c)).length > 0) ? "partly" : "ready";
+    }
+
+    // What setting up changed, per bar id: {key: {old: the value before, or null if there was none,
+    // set: the value it got}}. Kept with the settings, not the plugin state: DMS writes those at
+    // once, so there's a way back even if the shell stops right after.
+    readonly property var setupBackup: pluginData?.setupBackup ?? ({})
+    readonly property bool canUndoSetup: Object.keys(setupBackup).length > 0
+
+    // Returns the number of bars changed.
+    function setUpBars() {
+        if (!pluginService || barSetup === "frame")
+            return 0;
+        const backup = JSON.parse(JSON.stringify(setupBackup));
+        const todo = glassBars.map(c => ({ "bar": c, "changes": setupChanges(c) })).filter(t => Object.keys(t.changes).length > 0);
+        for (const t of todo) {
+            const kept = backup[t.bar.id] ?? {};
+            for (const key in t.changes) {
+                // Set up before, and changed by hand since: undoing goes back to what it was at first.
+                kept[key] = {
+                    "old": kept[key] ? kept[key].old : t.bar[key] ?? null,
+                    "set": t.changes[key]
+                };
+            }
+            backup[t.bar.id] = kept;
+        }
+        if (todo.length > 0)
+            pluginService.savePluginData(pluginId, "setupBackup", backup); // first, so there's always a way back
+        for (const t of todo)
+            SettingsData.updateBarConfig(t.bar.id, t.changes);
+        return todo.length;
+    }
+
+    // Puts back what setting up changed, except what was changed by hand since.
+    function undoSetup() {
+        const backup = setupBackup;
+        for (const id in backup) {
+            const c = (SettingsData.barConfigs ?? []).find(b => b?.id === id);
+            if (!c)
+                continue;
+            const back = {};
+            for (const key in backup[id]) {
+                if (c[key] === backup[id][key].set)
+                    back[key] = backup[id][key].old ?? undefined;
+            }
+            if (Object.keys(back).length > 0)
+                SettingsData.updateBarConfig(id, back);
+        }
+        pluginService?.savePluginData(pluginId, "setupBackup", {});
+    }
+
     readonly property color tintColor: {
         switch (tintMode) {
         case "white":
@@ -1897,7 +2037,8 @@ PluginComponent {
         }
     }
 
-    // `dms ipc call liquidGlass set frost 40` (or `default`), `... get`, `... status`
+    // `dms ipc call liquidGlass set frost 40` (or `default`), `... get`, `... status`,
+    // `... preset clear`, `... setup`, `... undoSetup`
     IpcHandler {
         target: "liquidGlass"
 
@@ -1916,6 +2057,8 @@ PluginComponent {
 
         function get(): string {
             const all = Object.assign({}, root.pluginData);
+            delete all.setupBackup;
+            delete all.customMix;
             for (const key in root.settingSpecs)
                 all[key] = root.setting(key);
             return JSON.stringify(all);
@@ -1924,6 +2067,30 @@ PluginComponent {
         // What live video glass is doing, per output.
         function status(): string {
             return JSON.stringify(root.liveStates);
+        }
+
+        // One of the presets, or "custom" for the user's own mix from before; "" tells which is in use.
+        function preset(name: string): string {
+            if (name === "")
+                return root.preset;
+            if (root.applyPreset(name))
+                return "OK";
+            const names = Object.keys(root.presets).concat(root.customMix ? ["custom"] : []);
+            return "ERROR: no preset " + name + ". Presets: " + names.join(", ");
+        }
+
+        // Sets the bars up for the glass, and puts them back.
+        function setup(): string {
+            if (root.barSetup === "frame")
+                return "ERROR: the glass doesn't work with DMS's frame. Turn the frame off first";
+            return root.setUpBars() > 0 ? "OK" : "OK: nothing to change";
+        }
+
+        function undoSetup(): string {
+            if (!root.canUndoSetup)
+                return "OK: nothing to undo";
+            root.undoSetup();
+            return "OK";
         }
     }
 
