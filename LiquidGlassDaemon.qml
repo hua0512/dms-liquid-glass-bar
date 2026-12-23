@@ -1719,7 +1719,7 @@ PluginComponent {
             Loader {
                 id: clockCheck
                 active: liveVideo.item !== null && !!win.clip?.sig
-                source: Qt.resolvedUrl("ClockCheck.qml") + "?v=10"
+                source: Qt.resolvedUrl("ClockCheck.qml") + "?v=11"
                 onLoaded: item.clock = win
 
                 Binding {

@@ -457,11 +457,15 @@ Item {
                 refine(j, j.k);
                 if (++j.k < 3)
                     continue;
+                // How far apart the best offsets of the two halves are, and how much worse than its best
+                // a half does at the offset found for all.
                 const d = j.ms, apart = Math.abs(((j.offsets[1] - j.offsets[2]) % d + 1.5 * d) % d - d / 2);
+                const read = scoreOffset(j, j.offsets[0]);
                 j.result = {
                     "offset": j.offsets[0],
                     "score": j.best[0],
-                    "apart": apart
+                    "apart": apart,
+                    "loss": read ? Math.max(j.best[1] - j.scores[1], j.best[2] - j.scores[2]) : 1
                 };
                 j.rows = null;
                 return true;
@@ -475,11 +479,12 @@ Item {
         const t = token;
         release();
         // A chance match hardly ever looks this good, and then the even and the odd screenshots
-        // don't point to the same moment. (Matches against the wrong video scored 0.1 at most,
-        // right ones 0.6 and up, with the two halves mostly within 40ms of each other.)
-        if (t && r && r.score >= 0.6 && r.apart <= 50)
+        // don't agree on it. (Matches against the wrong video scored 0.1 at most, right ones 0.6 and
+        // up, with the two halves mostly within 40ms of each other. Where a video holds still for a
+        // while, a half can fit a range of moments: then it has to fit the common one just as well.)
+        if (t && r && r.score >= 0.6 && (r.apart <= 50 || r.loss <= 0.02))
             clock.correctClock(r.offset, t);
         else if (checkWanted)
-            checkDelay.start(15000); // no clear match: keep the clock, and try once more later
+            checkDelay.start(6000); // no clear match: keep the clock, and try once more later
     }
 }
