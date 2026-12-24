@@ -24,9 +24,13 @@ Your bar becomes a clear glass capsule floating just above the edge of the scree
 
 ![The bar hiding and showing](assets/show-hide.webp)
 
-**Live video glass** (optional): with a video wallpaper, the glass moves along with it
+**Live video glass** (optional): with a video wallpaper, the glass moves in step with it, at up to 60 fps
 
-![Glass moving with a video wallpaper](assets/live-video.webp)
+![Coloured lights of a video wallpaper drifting through the glass](assets/live-video.webp)
+
+**One click sets up your bar, and presets change the look**
+
+![Clicking Set up my bar turns the bar into glass; then the Clear, Frosted and Balanced presets](assets/setup.webp)
 
 ## Why you'll like it
 
@@ -92,7 +96,11 @@ layout {
 
 ## Make it yours
 
-Open **Settings → Plugins → Liquid Glass Bar** and adjust:
+Start from a preset:
+
+![The same bar with the Clear, Balanced and Frosted presets](assets/presets.png)
+
+Then open **Settings → Plugins → Liquid Glass Bar** and adjust:
 
 | Setting | What it does |
 |---|---|
